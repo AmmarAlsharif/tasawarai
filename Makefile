@@ -2,8 +2,8 @@ SHELL := /bin/bash
 
 .PHONY: build up down logs restart shell health clean dev dev-backend dev-frontend lint test
 
-IMAGE_NAME ?= basarai
-CONTAINER_NAME ?= basarai-app
+IMAGE_NAME ?= tasawarai
+CONTAINER_NAME ?= tasawarai-app
 APP_PORT ?= 3001
 
 # Docker

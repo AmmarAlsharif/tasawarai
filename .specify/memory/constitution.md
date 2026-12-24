@@ -27,13 +27,13 @@ Templates status:
 Deferred TODOs: None
 -->
 
-# Basar AI Constitution
+# Tasawar AI Constitution
 
 ## Core Principles
 
 ### I. Product Truth
 
-Basar AI is a multi-brand SaaS for generating social images with the following foundational rules:
+Tasawar AI is a multi-brand SaaS for generating social images with the following foundational rules:
 
 - Tenancy MUST be based on Brand; every resource belongs to exactly one brand
 - One user owns brands; sharing is not supported; only owner role exists

@@ -26,7 +26,7 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Basar",
+  title: "Tasawar",
   description: "A brand studio for platform-ready images",
 };
 

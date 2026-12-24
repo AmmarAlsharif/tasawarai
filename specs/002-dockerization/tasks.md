@@ -31,7 +31,7 @@
 
 **Goal**: Produce a single container image containing both frontend and backend applications, with optimized build context excluding unnecessary files.
 
-**Independent Test**: Run `docker build --build-arg NEXT_PUBLIC_SUPABASE_URL=https://test.supabase.co --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=test-key -t basarai:test .` and verify the image is produced, is under 1 GB, runs as non-root, and uses pinned base image versions.
+**Independent Test**: Run `docker build --build-arg NEXT_PUBLIC_SUPABASE_URL=https://test.supabase.co --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=test-key -t tasawarai:test .` and verify the image is produced, is under 1 GB, runs as non-root, and uses pinned base image versions.
 
 ### Implementation
 
@@ -43,7 +43,7 @@
   - **Stage 3 `runtime`**: `FROM python:3.13-slim AS runtime`. Install Node.js 20 via NodeSource apt repo (`curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs`). Install `tini` via apt. Clean up apt cache (`rm -rf /var/lib/apt/lists/*`). Create non-root user `appuser` (`useradd --create-home appuser`). Set `WORKDIR /app`. Copy Python site-packages from backend-builder (`COPY --from=backend-builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages` and `COPY --from=backend-builder /usr/local/bin /usr/local/bin`). Copy backend source (`COPY backend/app /app/backend/app`). Copy frontend standalone build: `COPY --from=frontend-builder /app/frontend/.next/standalone /app/frontend`, `COPY --from=frontend-builder /app/frontend/.next/static /app/frontend/.next/static`, `COPY --from=frontend-builder /app/frontend/public /app/frontend/public`. Copy entrypoint: `COPY scripts/container-entrypoint.sh /app/scripts/container-entrypoint.sh` and `chmod +x`. Propagate NEXT_PUBLIC_* as runtime ENV for SSR: `ARG NEXT_PUBLIC_SUPABASE_URL`, `ARG NEXT_PUBLIC_SUPABASE_ANON_KEY`, `ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL`, `ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY`. Switch to `USER appuser`. `EXPOSE 3000`. `ENTRYPOINT ["tini", "--"]`. `CMD ["/app/scripts/container-entrypoint.sh"]`.
   - Satisfies FR-001, FR-002, FR-003, FR-006, FR-010.
 
-- [X] T004 [US1] Validate docker build — run `docker build --build-arg NEXT_PUBLIC_SUPABASE_URL=https://test.supabase.co --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=test-key -t basarai:test .`. Verify: (1) build succeeds, (2) `docker image inspect basarai:test` shows non-root user, (3) `docker images basarai:test --format '{{.Size}}'` is under 1 GB, (4) base image tags are pinned (not `latest`), (5) `docker history basarai:test` shows no secret values in layers. Satisfies SC-001, SC-005, SC-006.
+- [X] T004 [US1] Validate docker build — run `docker build --build-arg NEXT_PUBLIC_SUPABASE_URL=https://test.supabase.co --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=test-key -t tasawarai:test .`. Verify: (1) build succeeds, (2) `docker image inspect tasawarai:test` shows non-root user, (3) `docker images tasawarai:test --format '{{.Size}}'` is under 1 GB, (4) base image tags are pinned (not `latest`), (5) `docker history tasawarai:test` shows no secret values in layers. Satisfies SC-001, SC-005, SC-006.
 
 **Checkpoint**: `docker build` succeeds. Image is under 1 GB, uses pinned versions, non-root user, no secrets.
 
@@ -53,7 +53,7 @@
 
 **Goal**: Start both frontend and backend from a single container command with ordered startup, env validation, signal handling, and process crash detection.
 
-**Independent Test**: Run `docker run -d --name basarai-test -p 3000:3000 -e SUPABASE_URL=... -e SUPABASE_SERVICE_ROLE_KEY=... -e SUPABASE_ANON_KEY=... -e SUPABASE_JWT_SECRET=... basarai:test` and verify both services respond, then `docker stop basarai-test` for graceful shutdown.
+**Independent Test**: Run `docker run -d --name tasawarai-test -p 3000:3000 -e SUPABASE_URL=... -e SUPABASE_SERVICE_ROLE_KEY=... -e SUPABASE_ANON_KEY=... -e SUPABASE_JWT_SECRET=... tasawarai:test` and verify both services respond, then `docker stop tasawarai-test` for graceful shutdown.
 
 ### Implementation
 
@@ -68,10 +68,10 @@
   - Satisfies FR-004, FR-005, FR-006, FR-011, FR-013.
 
 - [X] T006 [US2] Validate container run — run the container with real or test Supabase credentials:
-  1. Test env validation: `docker run --rm basarai:test` (no env vars) — should exit with descriptive error listing all 4 missing vars.
-  2. Test partial env: `docker run --rm -e SUPABASE_URL=test basarai:test` — should list the 3 remaining missing vars.
-  3. Test successful start: `docker run -d --name basarai-test -p 3000:3000 -e SUPABASE_URL=... -e SUPABASE_SERVICE_ROLE_KEY=... -e SUPABASE_ANON_KEY=... -e SUPABASE_JWT_SECRET=... basarai:test`. Verify `curl http://localhost:3000` responds (frontend). Verify `curl http://localhost:8000/health` from outside container FAILS (backend is internal-only). Verify `docker exec basarai-test python3 -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"` succeeds (backend healthy internally).
-  4. Test graceful shutdown: `docker stop basarai-test` — should complete within 10 seconds (SC-003). Check `docker logs basarai-test` for clean shutdown messages.
+  1. Test env validation: `docker run --rm tasawarai:test` (no env vars) — should exit with descriptive error listing all 4 missing vars.
+  2. Test partial env: `docker run --rm -e SUPABASE_URL=test tasawarai:test` — should list the 3 remaining missing vars.
+  3. Test successful start: `docker run -d --name tasawarai-test -p 3000:3000 -e SUPABASE_URL=... -e SUPABASE_SERVICE_ROLE_KEY=... -e SUPABASE_ANON_KEY=... -e SUPABASE_JWT_SECRET=... tasawarai:test`. Verify `curl http://localhost:3000` responds (frontend). Verify `curl http://localhost:8000/health` from outside container FAILS (backend is internal-only). Verify `docker exec tasawarai-test python3 -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"` succeeds (backend healthy internally).
+  4. Test graceful shutdown: `docker stop tasawarai-test` — should complete within 10 seconds (SC-003). Check `docker logs tasawarai-test` for clean shutdown messages.
   - Satisfies SC-002, SC-003, SC-008.
 
 **Checkpoint**: Container runs, backend starts first, frontend accessible on port 3000, backend internal-only, graceful shutdown works, env validation catches missing vars.
@@ -94,8 +94,8 @@
   Per plan.md Health Check Configuration and research.md Decision 5. Uses Python urllib (no curl/wget install needed). `--start-period=40s` gives services time to boot. Both localhost:8000/health (backend) and localhost:3000 (frontend) must return HTTP 200. Satisfies FR-008.
 
 - [X] T008 [US3] Validate health check — rebuild image (`docker build ...`), start container, then:
-  1. Wait 45 seconds (start period), then `docker inspect --format='{{.State.Health.Status}}' basarai-test` — should be `healthy`.
-  2. Verify `docker inspect --format='{{json .State.Health}}' basarai-test` shows successful health check log entries.
+  1. Wait 45 seconds (start period), then `docker inspect --format='{{.State.Health.Status}}' tasawarai-test` — should be `healthy`.
+  2. Verify `docker inspect --format='{{json .State.Health}}' tasawarai-test` shows successful health check log entries.
   - Satisfies SC-004.
 
 **Checkpoint**: Health check reports healthy when both services are up. Docker automatically detects unhealthy state.

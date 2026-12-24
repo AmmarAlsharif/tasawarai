@@ -1,14 +1,14 @@
-# Basar — Design Brief (one-pager)
+# Tasawar — Design Brief (one-pager)
 
 **Purpose:** design direction for the UI/UX pass. Direction, not a spec.
 **Status:** confirmed. **Date:** 2026-08-23.
 
 ---
 
-## What Basar actually is
+## What Tasawar actually is
 
 Not "an AI image generator" — raw Gemini/ChatGPT already do that.
-**Basar is a brand studio.** The reason to log in is that it *remembers your brand*
+**Tasawar is a brand studio.** The reason to log in is that it *remembers your brand*
 (kit, colors, logo, tone) and hands back platform-ready assets. Design's whole
 job: make you feel like you walked into **your own studio**, not a generic tool.
 
@@ -40,10 +40,10 @@ A tool *about* brand identity should *demonstrate* it.
 (`#FAFAF8`). Shipped defaults: **cool / compact / balanced**.
 
 - Canvas `#F8FAFC`, paper `#FFFFFF`, ink `#0F172A`
-- Basar's own accent: petrol `#1E6E82`
+- Tasawar's own accent: petrol `#1E6E82`
 - Display: Instrument Serif. UI: Hanken Grotesk. Mono: Geist Mono.
 
-Landing + login have no user brand yet → that's where Basar shows its *own*
+Landing + login have no user brand yet → that's where Tasawar shows its *own*
 personality (dark petrol wash, serif hero). Inside a brand workspace the accent
 yields to `--brand`.
 
@@ -63,7 +63,7 @@ You, Log out.
 
 ## Name hook
 
-بَصَر *baṣar* = **sight / vision / insight**. Wordmark is "Basar" in Instrument
-Serif, optionally beside بَصَر. No mark ships yet.
+تَصَوُّر *taṣawwur* = **imagination / envisioning / concept**. Wordmark is "Tasawar" in
+Instrument Serif, optionally beside تَصَوُّر. No mark ships yet.
 
 Shipped tokens live in `frontend/app/globals.css` and `frontend/tailwind.config.ts`.

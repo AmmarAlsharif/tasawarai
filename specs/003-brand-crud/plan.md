@@ -5,7 +5,7 @@
 
 ## Summary
 
-This feature adds complete brand CRUD operations to Basar AI. Users can create brands (with name validation and case-insensitive uniqueness), view and switch between brands, upload/remove/replace logos (resized to 512x512 on upload), rename brands, and permanently delete brands with full cascade cleanup of all associated storage files, Vault secrets, and database rows. The backend exposes 7 REST endpoints via FastAPI; the frontend provides a brand list page, brand selector in navigation, settings page, and modal dialogs for creation and deletion confirmation.
+This feature adds complete brand CRUD operations to Tasawar AI. Users can create brands (with name validation and case-insensitive uniqueness), view and switch between brands, upload/remove/replace logos (resized to 512x512 on upload), rename brands, and permanently delete brands with full cascade cleanup of all associated storage files, Vault secrets, and database rows. The backend exposes 7 REST endpoints via FastAPI; the frontend provides a brand list page, brand selector in navigation, settings page, and modal dialogs for creation and deletion confirmation.
 
 ## Technical Context
 

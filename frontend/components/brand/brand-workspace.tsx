@@ -11,8 +11,8 @@
 import * as React from 'react'
 import { useEffect } from 'react'
 
-/** Basar's own default accent (petrol) when a brand has no kit color yet. */
-export const BASAR_ACCENT = '#1E6E82'
+/** Tasawar's own default accent (petrol) when a brand has no kit color yet. */
+export const TASAWAR_ACCENT = '#1E6E82'
 
 /**
  * Readable text color for a solid `--brand` fill, by WCAG relative luminance.
@@ -61,7 +61,7 @@ export function BrandWorkspace({
   syncRoot = true,
 }: BrandWorkspaceProps) {
   const normalized = normalizeHex(color ?? '')
-  const brand = normalized ? `#${normalized}` : BASAR_ACCENT
+  const brand = normalized ? `#${normalized}` : TASAWAR_ACCENT
   const onBrand = onBrandTextColor(brand)
 
   useEffect(() => {

@@ -5,7 +5,7 @@
 
 ## Summary
 
-Set up the complete foundation for Basar AI: repository structure (frontend, backend, supabase), full database schema with 5 tables and RLS, FastAPI backend with JWT auth middleware and profile endpoints, Next.js 14 frontend with Supabase auth (sign-up, login, logout, protected routes), and an account settings page for profile management. This phase establishes the scaffolding every subsequent feature builds upon.
+Set up the complete foundation for Tasawar AI: repository structure (frontend, backend, supabase), full database schema with 5 tables and RLS, FastAPI backend with JWT auth middleware and profile endpoints, Next.js 14 frontend with Supabase auth (sign-up, login, logout, protected routes), and an account settings page for profile management. This phase establishes the scaffolding every subsequent feature builds upon.
 
 ## Technical Context
 

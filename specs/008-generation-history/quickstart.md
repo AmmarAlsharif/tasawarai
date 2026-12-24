@@ -10,7 +10,7 @@ Docker is the authoritative workflow for this repository. During the review-fix 
 
 - Dockerized backend tests in `python:3.13-slim`: `109 passed, 1 warning`.
 - Dockerized frontend `npm run lint` and `npm run build` in `node:20-slim`: passed.
-- `make build`: built the deployable `basarai:latest` image.
+- `make build`: built the deployable `tasawarai:latest` image.
 
 Manual quickstart Paths 1-9 still require a seeded Supabase environment with multiple brands, providers, terminal statuses, and storage objects.
 
@@ -207,14 +207,14 @@ This should return no rows after deletion.
 4. Attempt to list User A history:
 
    ```bash
-   docker exec basarai-app python3 -c "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/brands/<brand-a-id>/generations', headers={'Authorization':'Bearer <user-b-token>'}); print(urllib.request.urlopen(req).status)"
+   docker exec tasawarai-app python3 -c "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/brands/<brand-a-id>/generations', headers={'Authorization':'Bearer <user-b-token>'}); print(urllib.request.urlopen(req).status)"
    ```
 
 5. Verify `404 BRAND_NOT_FOUND`.
 6. Attempt to fetch User A generation detail:
 
    ```bash
-   docker exec basarai-app python3 -c "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/brands/<brand-a-id>/generations/<generation-id>', headers={'Authorization':'Bearer <user-b-token>'}); print(urllib.request.urlopen(req).status)"
+   docker exec tasawarai-app python3 -c "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/brands/<brand-a-id>/generations/<generation-id>', headers={'Authorization':'Bearer <user-b-token>'}); print(urllib.request.urlopen(req).status)"
    ```
 
 7. Verify no generation metadata is returned.

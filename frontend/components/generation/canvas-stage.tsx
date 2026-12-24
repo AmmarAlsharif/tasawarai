@@ -63,7 +63,7 @@ export function CanvasStage({
         {status === 'generating' && (
           <>
             <div className="absolute inset-0 overflow-hidden bg-card">
-              <div className="absolute inset-0 animate-basar-shimmer bg-[linear-gradient(100deg,transparent_20%,color-mix(in_srgb,var(--brand)_14%,white)_42%,white_50%,color-mix(in_srgb,var(--brand)_14%,white)_58%,transparent_80%)]" />
+              <div className="absolute inset-0 animate-tasawar-shimmer bg-[linear-gradient(100deg,transparent_20%,color-mix(in_srgb,var(--brand)_14%,white)_42%,white_50%,color-mix(in_srgb,var(--brand)_14%,white)_58%,transparent_80%)]" />
             </div>
             <p className="absolute inset-x-0 bottom-4 text-center text-[12px] text-muted-foreground">
               ✦ Painting your image…
@@ -76,7 +76,7 @@ export function CanvasStage({
           <img
             src={imageUrl}
             alt={imageAlt ?? 'Generated image'}
-            className="h-full w-full animate-basar-reveal object-cover"
+            className="h-full w-full animate-tasawar-reveal object-cover"
           />
         )}
       </div>

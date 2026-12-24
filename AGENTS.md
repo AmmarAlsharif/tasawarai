@@ -1,4 +1,4 @@
-# basarai Development Guidelines
+# tasawarai Development Guidelines
 
 Auto-generated from all feature plans. Last updated: 2026-02-08
 
@@ -55,7 +55,7 @@ Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
 
 ## Supabase
 
-- Remote Supabase only — no local Supabase. Connect via `supabase link --project-ref <ref>`, push migrations with `supabase db push`
+- Remote Supabase only — no local Supabase. Connect via `supabase link --project-ref <ref>`, push migrations with `supabase db push --remote` (CLI v4 targets the local stack without `--remote`)
 - Migrations: `supabase/migrations/`; config: `supabase/config.toml`
 
 ### CRITICAL: API Key Migration (2026-03)

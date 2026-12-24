@@ -2,7 +2,7 @@
 
 ## What This Feature Does
 
-Adds brand CRUD (Create, Read, Update, Delete) to Basar AI. Users can create brands, view their brand list, rename brands, upload/remove logos, switch between brands, and permanently delete brands (hard delete with full data cleanup).
+Adds brand CRUD (Create, Read, Update, Delete) to Tasawar AI. Users can create brands, view their brand list, rename brands, upload/remove logos, switch between brands, and permanently delete brands (hard delete with full data cleanup).
 
 ## Prerequisites
 
