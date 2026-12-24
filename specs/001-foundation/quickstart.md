@@ -13,7 +13,7 @@
 
 ```bash
 git clone <repo-url>
-cd basarai
+cd tasawarai
 git checkout 001-foundation
 ```
 

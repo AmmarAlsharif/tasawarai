@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Basar AI API - Phase 1 (Foundation)
+  title: Tasawar AI API - Phase 1 (Foundation)
   version: 0.1.0
   description: |
     Phase 1 endpoints: health check, user profile management.

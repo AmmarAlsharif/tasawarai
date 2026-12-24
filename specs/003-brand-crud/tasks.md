@@ -384,7 +384,7 @@
      const params = useParams()
      const currentBrandId = params.brandId as string | undefined
      ```
-  5. In the nav bar, between the "Basar AI" link and the Account/Logout buttons, add:
+  5. In the nav bar, between the "Tasawar AI" link and the Account/Logout buttons, add:
      ```tsx
      {brands.length > 0 && (
        <BrandSelector brands={brands} currentBrandId={currentBrandId} />

@@ -5,7 +5,7 @@
 
 ## Summary
 
-Containerize the Basar AI application (Next.js 14 frontend + FastAPI backend) into a single Docker image for deployment to Bunny Magic. Uses a three-stage Docker build (frontend builder, backend builder, runtime), a bash entrypoint script with tini for process management, and backend-first startup ordering with env var validation. The image exposes only port 3000 (frontend); the backend is internal-only on localhost:8000.
+Containerize the Tasawar AI application (Next.js 14 frontend + FastAPI backend) into a single Docker image for deployment to Bunny Magic. Uses a three-stage Docker build (frontend builder, backend builder, runtime), a bash entrypoint script with tini for process management, and backend-first startup ordering with env var validation. The image exposes only port 3000 (frontend); the backend is internal-only on localhost:8000.
 
 ## Technical Context
 

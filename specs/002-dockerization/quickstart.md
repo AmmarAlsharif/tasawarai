@@ -8,20 +8,20 @@
 docker build \
   --build-arg NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co \
   --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ... \
-  -t basarai:latest .
+  -t tasawarai:latest .
 ```
 
 ## Run the Container
 
 ```bash
 docker run -d \
-  --name basarai \
+  --name tasawarai \
   -p 3000:3000 \
   -e SUPABASE_URL=https://xxx.supabase.co \
   -e SUPABASE_SERVICE_ROLE_KEY=eyJ... \
   -e SUPABASE_ANON_KEY=eyJ... \
   -e SUPABASE_JWT_SECRET=your-jwt-secret \
-  basarai:latest
+  tasawarai:latest
 ```
 
 The application is available at `http://localhost:3000`.
@@ -30,10 +30,10 @@ The application is available at `http://localhost:3000`.
 
 ```bash
 # Check container health status
-docker inspect --format='{{.State.Health.Status}}' basarai
+docker inspect --format='{{.State.Health.Status}}' tasawarai
 
 # Check backend directly (from inside container)
-docker exec basarai python3 -c \
+docker exec tasawarai python3 -c \
   "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"
 ```
 
@@ -41,17 +41,17 @@ docker exec basarai python3 -c \
 
 ```bash
 # All logs (both processes interleaved)
-docker logs -f basarai
+docker logs -f tasawarai
 
 # Recent logs
-docker logs --tail 50 basarai
+docker logs --tail 50 tasawarai
 ```
 
 ## Stop the Container
 
 ```bash
-docker stop basarai    # Sends SIGTERM, graceful shutdown
-docker rm basarai      # Remove stopped container
+docker stop tasawarai    # Sends SIGTERM, graceful shutdown
+docker rm tasawarai      # Remove stopped container
 ```
 
 ## Environment Variables Reference

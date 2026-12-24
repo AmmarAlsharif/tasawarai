@@ -1,5 +1,5 @@
 # Supabase Configuration
-project_id = "basarai"
+project_id = "tasawarai"
 
 [api]
 enabled = true
