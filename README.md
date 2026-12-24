@@ -70,10 +70,12 @@ Install the [Supabase CLI](https://supabase.com/docs/guides/cli/getting-started)
 ```bash
 supabase login
 supabase link --project-ref <your-project-ref>
-supabase db push
+supabase db push --remote
 ```
 
 > **Where is my project ref?** It's in your Supabase Dashboard URL: `supabase.com/dashboard/project/<project-ref>`
+>
+> **`--remote` is required on Supabase CLI v4**, which otherwise targets a local database. Older versions push to the linked project by default; if yours rejects the flag, drop it.
 
 Then create the **`brand-assets`** storage bucket in the Dashboard → **Storage → New bucket**:
 - **Public bucket**: Yes
