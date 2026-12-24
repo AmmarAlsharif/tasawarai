@@ -23,7 +23,7 @@ from app.models.generation import (
     LogoModeEnum,
     ProviderEnum,
 )
-from app.services.error_mapping import classify_provider_error
+from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
 from app.services.postprocess import resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
@@ -333,6 +333,8 @@ async def generate_image(
         )
 
         api_key = read_secret(active_key["vault_secret_id"])
+        if not api_key:
+            raise ProviderError("INVALID_KEY", ERROR_USER_MESSAGES["INVALID_KEY"])
 
         try:
             if body.provider is ProviderEnum.openai:
@@ -366,6 +368,12 @@ async def generate_image(
             raise
         except Exception as exc:
             code, user_msg = classify_provider_error(exc)
+            # Providers can echo the key in error text, so redact it before logging.
+            logger.warning(
+                "provider error code=%s provider=%s model=%s generation_id=%s: %s: %s",
+                code, body.provider.value, resolved_model, generation_id,
+                type(exc).__name__, str(exc).replace(api_key, "<redacted>")[:1000],
+            )
             raise ProviderError(code, user_msg) from exc
 
         image_bytes = resize_to_preset(result.image_bytes, preset_w, preset_h)

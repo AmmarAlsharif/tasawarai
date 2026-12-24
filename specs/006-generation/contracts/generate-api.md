@@ -37,7 +37,7 @@ Content-Type: application/json
 
 **Notes for the implementing model**:
 
-- **No `model` field in the request.** The model is resolved server-side from the `provider` field per FR-004 (`openai → gpt-image-1.5`, `gemini → gemini-3-pro-image-preview`). The response echoes the resolved model for transparency and the DB row stores it, but the client does not send it.
+- **No `model` field in the request.** The model is resolved server-side from the `provider` field per FR-004 (`openai → gpt-image-1.5`, `gemini → gemini-3-pro-image`). The response echoes the resolved model for transparency and the DB row stores it, but the client does not send it.
 - `platform_preset` values are the exact identifiers in the spec's Reference Table A — no invention, no synonyms. Pydantic's `PlatformPresetEnum` will 422 any unknown value.
 - `logo_mode` values `watermark` and `both` require the brand to have an uploaded logo (FR-007). The frontend hides/disables these options when no logo exists. The server also validates server-side — see Error Responses below.
 
@@ -143,6 +143,8 @@ Raised when the provider call fails for any reason. The generation row is persis
 | `error_code` | HTTP | User message | Cause |
 |--------------|------|--------------|-------|
 | `INVALID_KEY` | 502 | "Your provider key was rejected. Please check your keys." | 401 from provider |
+| `BILLING_REQUIRED` | 502 | "This model isn't available on your provider's free tier. Turn on billing for your API key's project, then try again." | Gemini free-tier quota (429) or billing precondition (400) |
+| `MODEL_UNAVAILABLE` | 502 | "The provider doesn't offer this image model to your account. It may have been retired." | 404 from provider |
 | `RATE_LIMITED` | 502 | "The provider is currently rate-limiting your account. Please try again in a moment." | 429 from provider |
 | `CONTENT_POLICY` | 502 | "The provider refused this prompt due to its content policy. Please try a different description." | Safety block / policy rejection |
 | `TIMEOUT` | 502 | "The request took too long to complete. Please try again." | Provider call exceeded 120 s (FR-031) |

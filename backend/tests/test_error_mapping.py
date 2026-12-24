@@ -1,4 +1,6 @@
 import httpx
+import pytest
+from google.genai import errors as genai_errors
 
 from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
 
@@ -64,3 +66,40 @@ def test_messages_never_leak_exception_detail():
     exc = _status_error(500, "this should not leak to users")
     _, msg = classify_provider_error(exc)
     assert "this should not leak" not in msg
+
+
+def _gemini_error(code: int, status: str, message: str = "x") -> genai_errors.APIError:
+    cls = genai_errors.ClientError if code < 500 else genai_errors.ServerError
+    return cls(code, {"error": {"code": code, "status": status, "message": message}})
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (_gemini_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key."), "INVALID_KEY"),
+        (_gemini_error(400, "INVALID_ARGUMENT", "Unsupported aspect ratio"), "PROVIDER_CLIENT_ERROR"),
+        (_gemini_error(400, "FAILED_PRECONDITION", "Please enable billing on your project"), "BILLING_REQUIRED"),
+        (_gemini_error(403, "PERMISSION_DENIED", "Permission denied"), "INVALID_KEY"),
+        (_gemini_error(404, "NOT_FOUND", "models/old is not found"), "MODEL_UNAVAILABLE"),
+        (_gemini_error(429, "RESOURCE_EXHAUSTED", "Please check your plan and billing details"), "RATE_LIMITED"),
+        (
+            _gemini_error(
+                429,
+                "RESOURCE_EXHAUSTED",
+                "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0",
+            ),
+            "BILLING_REQUIRED",
+        ),
+        (_gemini_error(503, "UNAVAILABLE", "The model is overloaded"), "PROVIDER_SERVER_ERROR"),
+    ],
+)
+def test_gemini_sdk_errors(exc, expected):
+    code, msg = classify_provider_error(exc)
+    assert code == expected
+    assert msg == ERROR_USER_MESSAGES[expected]
+
+
+def test_httpx2_errors_match_httpx():
+    httpx2 = pytest.importorskip("httpx2")
+    assert classify_provider_error(httpx2.ReadTimeout("slow"))[0] == "TIMEOUT"
+    assert classify_provider_error(httpx2.ConnectError("refused"))[0] == "NETWORK"
