@@ -23,7 +23,7 @@ from app.models.generation import (
     LogoModeEnum,
     ProviderEnum,
 )
-from app.services.error_mapping import classify_provider_error
+from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
 from app.services.postprocess import resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
@@ -333,6 +333,8 @@ async def generate_image(
         )
 
         api_key = read_secret(active_key["vault_secret_id"])
+        if not api_key:
+            raise ProviderError("INVALID_KEY", ERROR_USER_MESSAGES["INVALID_KEY"])
 
         try:
             if body.provider is ProviderEnum.openai:
