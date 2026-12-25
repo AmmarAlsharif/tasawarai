@@ -42,8 +42,41 @@ def test_sanitize_brand_name_simple():
     assert sanitize_brand_name("My Brand!") == "my-brand"
 
 
-def test_sanitize_brand_name_non_ascii_fallback():
-    assert sanitize_brand_name("日本語") == "brand"
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("日本語", "日本語"),
+        ("Café Noir", "café-noir"),
+        ("Cafe\u0301", "caf\u00e9"),
+        ("Кофе Дом", "кофе-дом"),
+        # Hindi and Thai vowel signs are combining marks, part of the word.
+        ("हिन्दी चाय", "हिन्दी-चाय"),
+        ("ร้านกาแฟ", "ร้านกาแฟ"),
+        ("서울 카페", "서울-카페"),
+        ("İstanbul", "istanbul"),
+        # Sinhala joins letters with an invisible U+200D.
+        ("\u0dc1\u0dca\u200d\u0dbb\u0dd3", "\u0dc1\u0dca\u0dbb\u0dd3"),
+    ],
+)
+def test_sanitize_brand_name_keeps_all_languages(raw, expected):
+    assert sanitize_brand_name(raw) == expected
+
+
+def test_sanitize_brand_name_emoji_only_fallback():
+    # The heart carries an invisible variation selector (U+FE0F).
+    assert sanitize_brand_name("\u2764\ufe0f \U0001f680") == "brand"
+
+
+def test_sanitize_brand_name_removes_unsafe_filename_characters():
+    assert sanitize_brand_name('../日本\\語:*?"<>|\x00\u202e.exe') == "日本-語-exe"
+
+
+def test_build_download_filename_fits_filesystem_limit():
+    # Most filesystems cap names at 255 bytes; these characters take 4 each.
+    dt = datetime(2026, 4, 11, 14, 30, 52, tzinfo=timezone.utc)
+    for preset in PLATFORM_PRESETS:
+        result = build_download_filename("\U00020000" * 60, preset, dt)
+        assert len(result.encode("utf-8")) <= 255
 
 
 @pytest.mark.parametrize(
