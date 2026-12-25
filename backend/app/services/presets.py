@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 PLATFORM_PRESETS: dict[str, tuple[int, int, str]] = {
@@ -38,15 +39,28 @@ MODEL_FOR_PROVIDER: dict[str, str] = {
     "gemini": "gemini-3-pro-image",
 }
 
-_BRAND_NAME_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+# Characters that sit inside words but add nothing to a filename: Arabic vowel
+# marks and tatweel, the zero-width joiner, and emoji variation selectors.
+# Dropped rather than hyphenated so they do not split the word.
+_BRAND_NAME_DROPPED = re.compile(
+    r"[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed"
+    r"\u200d\ufe00-\ufe0f]"
+)
+# Letters, combining marks (vowel signs in Hindi, Thai, ...) and decimal digits.
+_BRAND_NAME_KEPT_CATEGORIES = {"Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Nd"}
 
 
 def sanitize_brand_name(raw: str) -> str:
-    cleaned = _BRAND_NAME_NON_ALNUM.sub("-", raw.lower()).strip("-")
-    if not cleaned:
-        return "brand"
-    truncated = cleaned[:40].rstrip("-")
-    return truncated or "brand"
+    # NFC first: a decomposed letter (alef + madda) must not lose its mark below.
+    # Turkish dotted I is mapped by hand: lower() leaves a stray combining dot.
+    name = unicodedata.normalize("NFC", raw).replace("\u0130", "i").lower()
+    name = _BRAND_NAME_DROPPED.sub("", name)
+    hyphenated = "".join(
+        ch if unicodedata.category(ch) in _BRAND_NAME_KEPT_CATEGORIES else "-"
+        for ch in name
+    )
+    cleaned = re.sub(r"-+", "-", hyphenated).strip("-")
+    return cleaned[:40].rstrip("-") or "brand"
 
 
 def build_download_filename(
