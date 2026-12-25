@@ -167,10 +167,10 @@ When a brand has a completed brand kit (from Phase 5), the generator automatical
     `{sanitized-brand-name}-{preset-identifier}-{YYYYMMDD-HHmmss}.png`
 
     Sanitization and formatting rules:
-    - **`sanitized-brand-name`**: start from the brand's `name`, lowercase it, replace every character that is not `a–z` or `0–9` with a hyphen (`-`), collapse consecutive hyphens into one, trim leading and trailing hyphens, and truncate to a maximum of **40 characters**. If the result is empty (e.g., a brand named entirely with non-ASCII characters), use the literal string `brand`.
+    - **`sanitized-brand-name`**: start from the brand's `name`, lowercase it, drop Arabic vowel marks and tatweel, replace every character that is not `a–z`, `0–9`, an Arabic-script letter, or an Arabic-Indic digit with a hyphen (`-`), collapse consecutive hyphens into one, trim leading and trailing hyphens, and truncate to a maximum of **40 characters**. If the result is empty (e.g., a brand named entirely with punctuation or characters from other scripts), use the literal string `brand`.
     - **`preset-identifier`**: the preset's stable identifier from Reference Table A, used as-is (e.g., `instagram_post`, `youtube_thumbnail`).
     - **`YYYYMMDD-HHmmss`**: the generation's `completed_at` timestamp formatted in **UTC**, zero-padded (e.g., `20260411-143052`).
-    - **Example**: a brand named "My Brand!" generating an Instagram Post at 2026-04-11 14:30:52 UTC produces `my-brand-instagram_post-20260411-143052.png`.
+    - **Example**: a brand named "My Brand!" generating an Instagram Post at 2026-04-11 14:30:52 UTC produces `my-brand-instagram_post-20260411-143052.png`. A brand named "مقهى الرياض" produces `مقهى-الرياض-instagram_post-20260411-143052.png`.
 
     The filename MUST be conveyed to the browser so the file is saved with this name (not the stored UUID path).
 - **FR-026**: On failure, the result preview area MUST show a **human-readable error message** instead of an image, derived from the failure category (e.g., "Your provider key was rejected — please check your keys.", "This request was refused by the provider's content policy.", "The request timed out. Please try again."). The message MUST NOT dump raw technical details or stack traces.
