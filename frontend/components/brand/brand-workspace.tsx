@@ -14,18 +14,31 @@ import { useEffect } from 'react'
 /** Tasawar's own default accent (petrol) when a brand has no kit color yet. */
 export const TASAWAR_ACCENT = '#1E6E82'
 
+const INK = '#0B1220'
+const WHITE = '#FFFFFF'
+
+/** WCAG relative luminance of six hex digits (no leading #). */
+function relativeLuminance(hex: string): number {
+  const toLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
+  const r = toLinear(parseInt(hex.slice(0, 2), 16) / 255)
+  const g = toLinear(parseInt(hex.slice(2, 4), 16) / 255)
+  const b = toLinear(parseInt(hex.slice(4, 6), 16) / 255)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+const INK_LUMINANCE = relativeLuminance(INK.slice(1))
+
 /**
- * Readable text color for a solid `--brand` fill, by WCAG relative luminance.
+ * Readable text color for a solid `--brand` fill: ink or white, whichever has
+ * the higher WCAG contrast ratio against it.
  */
 export function onBrandTextColor(hex: string): string {
   const c = normalizeHex(hex)
-  if (!c) return '#FFFFFF'
-  const toLinear = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
-  const r = toLinear(parseInt(c.slice(0, 2), 16) / 255)
-  const g = toLinear(parseInt(c.slice(2, 4), 16) / 255)
-  const b = toLinear(parseInt(c.slice(4, 6), 16) / 255)
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-  return luminance > 0.5 ? '#0B1220' : '#FFFFFF'
+  if (!c) return WHITE
+  const luminance = relativeLuminance(c)
+  const whiteContrast = 1.05 / (luminance + 0.05)
+  const inkContrast = (luminance + 0.05) / (INK_LUMINANCE + 0.05)
+  return inkContrast > whiteContrast ? INK : WHITE
 }
 
 /** Accepts #abc / #aabbcc / aabbcc. Returns 6 hex chars, or null if invalid. */
