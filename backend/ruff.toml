@@ -1,0 +1,8 @@
+# Rules are listed explicitly so a new ruff release cannot change what fails.
+[lint]
+select = [
+    "E4", # import placement
+    "E7", # statement errors, e.g. bare except, comparison to None
+    "E9", # syntax and IO errors
+    "F",  # pyflakes: unused imports, undefined names
+]
