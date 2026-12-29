@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues for this repo, and specs written by `/to-spec`, live as GitHub issues. Use the `gh` CLI for all operations. Speckit feature specs are separate: they stay in `specs/<feature-id>/`.
+Issues for this repo, and specs written by `/to-spec`, live as GitHub issues. Use the `gh` CLI for all operations. The old feature specs in `specs/` are kept for history only.
 
 ## Conventions
 
