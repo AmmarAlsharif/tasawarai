@@ -267,7 +267,7 @@ async def _delete_generation_with_fake_client(monkeypatch, fake_client):
     monkeypatch.setattr(generations, "get_service_client", lambda: fake_client)
     monkeypatch.setattr(
         generations,
-        "_get_brand_or_404",
+        "get_owned_brand",
         lambda brand_id, user_id: {"id": str(brand_id), "name": "Test Brand"},
     )
     await generations.delete_generation(
@@ -329,7 +329,7 @@ async def _get_detail_with_fake_client(monkeypatch, fake_client):
     monkeypatch.setattr(generations, "get_service_client", lambda: fake_client)
     monkeypatch.setattr(
         generations,
-        "_get_brand_or_404",
+        "get_owned_brand",
         lambda brand_id, user_id: {"id": str(brand_id), "name": "Test Brand"},
     )
     return await generations.get_generation_detail(
