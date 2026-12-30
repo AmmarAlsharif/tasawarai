@@ -8,6 +8,7 @@ import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import { Badge } from '@/components/ui/badge'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
+import { ViaAgentBadge } from './via-agent-badge'
 
 interface HistoryCardProps {
   item: GenerationHistoryItem
@@ -82,6 +83,7 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
               >
                 {item.status}
               </Badge>
+              <ViaAgentBadge source={item.source} agentName={item.agent_name} />
             </div>
             {item.error_message && (
               <p className="mt-1.5 line-clamp-1 break-words text-[12px] text-destructive">

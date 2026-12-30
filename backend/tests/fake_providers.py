@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -54,6 +55,10 @@ class FakeProviders:
     _network_failure: str | None = None
     _delay: float = 0
     _meanwhile: Callable[[], object] = lambda: None
+    _may_answer: threading.Event = field(default_factory=threading.Event)
+
+    def __post_init__(self) -> None:
+        self._may_answer.set()
 
     def fail_with(self, status: int, body: dict) -> None:
         self._error = (status, body)
@@ -75,6 +80,11 @@ class FakeProviders:
         """Do this after a Provider is asked and before it answers."""
         self._meanwhile = action
 
+    def hold(self) -> Callable[[], None]:
+        """Keep every request waiting until the returned function is called."""
+        self._may_answer.clear()
+        return self._may_answer.set
+
     def install(self, monkeypatch) -> None:
         for lib in filter(None, (httpx, httpx2)):
             monkeypatch.setattr(
@@ -90,6 +100,7 @@ class FakeProviders:
             self._record(request)
             self._meanwhile()
             time.sleep(self._delay)
+            self._may_answer.wait(timeout=10)
             return self._respond(lib, request)
 
         return handle_request
@@ -100,6 +111,8 @@ class FakeProviders:
             self._record(request)
             self._meanwhile()
             await asyncio.sleep(self._delay)
+            while not self._may_answer.is_set():
+                await asyncio.sleep(0.01)
             return self._respond(lib, request)
 
         return handle_async_request

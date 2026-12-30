@@ -103,6 +103,8 @@ def test_history_lists_finished_generations_newest_first(
         "height": 1080,
         "logo_mode": "none",
         "completed_at": "2026-06-07T12:30:15Z",
+        "source": "web",
+        "agent_name": None,
     }
     assert items == [
         {
@@ -261,6 +263,8 @@ def test_detail_of_a_successful_generation(alice, history_url, add_generation):
         "error_message": None,
         "created_at": row["created_at"].replace("+00:00", "Z"),
         "completed_at": "2026-06-07T12:30:15Z",
+        "source": "web",
+        "agent_name": None,
     }
 
 

@@ -37,11 +37,12 @@ async def openai_generate(
             },
         )
         if response.status_code >= 400:
+            # OpenAI can echo the key in its error, so redact it before logging.
             logger.error(
                 "openai_generate http error: status=%s request_id=%s body=%s",
                 response.status_code,
                 response.headers.get("x-request-id"),
-                response.text[:1000],
+                response.text.replace(api_key, "<redacted>")[:1000],
             )
         response.raise_for_status()
         data = response.json()
