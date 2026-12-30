@@ -56,6 +56,7 @@ class FakeSupabase:
         self.rows = {name: [] for name in self._DEFAULTS}
         self.secrets = {}
         self.storage = FakeStorage()
+        self.before_delete = lambda: None
         self._now = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     def table(self, name):
@@ -152,6 +153,7 @@ class FakeStorage:
     def __init__(self):
         self.files = {}
         self.remove_error = None
+        self.after_upload = lambda: None
 
     def from_(self, _bucket):
         return self
@@ -160,6 +162,7 @@ class FakeStorage:
         if path in self.files and file_options.get("upsert") != "true":
             raise StorageApiError("The resource already exists", "Duplicate", 409)
         self.files[path] = file
+        self.after_upload()
 
     def download(self, path):
         if path not in self.files:
@@ -210,6 +213,7 @@ class _FakeQuery:
 
     def delete(self):
         def run():
+            self._db.before_delete()
             deleted = self._matching()
             kept = [r for r in self._db.rows[self._table] if r not in deleted]
             self._db.rows[self._table] = kept

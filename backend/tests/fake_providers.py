@@ -6,6 +6,7 @@ import io
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -52,6 +53,7 @@ class FakeProviders:
     _empty: bool = False
     _network_failure: str | None = None
     _delay: float = 0
+    _meanwhile: Callable[[], object] = lambda: None
 
     def fail_with(self, status: int, body: dict) -> None:
         self._error = (status, body)
@@ -69,6 +71,10 @@ class FakeProviders:
     def take(self, seconds: float) -> None:
         self._delay = seconds
 
+    def meanwhile(self, action: Callable[[], object]) -> None:
+        """Do this after a Provider is asked and before it answers."""
+        self._meanwhile = action
+
     def install(self, monkeypatch) -> None:
         for lib in filter(None, (httpx, httpx2)):
             monkeypatch.setattr(
@@ -82,6 +88,7 @@ class FakeProviders:
         def handle_request(_transport, request):
             request.read()
             self._record(request)
+            self._meanwhile()
             time.sleep(self._delay)
             return self._respond(lib, request)
 
@@ -91,6 +98,7 @@ class FakeProviders:
         async def handle_async_request(_transport, request):
             await request.aread()
             self._record(request)
+            self._meanwhile()
             await asyncio.sleep(self._delay)
             return self._respond(lib, request)
 

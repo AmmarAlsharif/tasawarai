@@ -402,3 +402,139 @@ def test_failure_on_our_side_hides_the_details(alice, brand, supabase):
         response, 500, "INTERNAL_ERROR", "Something went wrong. Please try again."
     )
     _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
+
+
+@pytest.fixture
+def lose(alice, brand, supabase):
+    """Return a function that lets 5 minutes pass and opens History."""
+
+    def _lose():
+        supabase.pass_time(minutes=5)
+        [item] = _history(alice, brand)
+        assert item["status"] == "failed"
+
+    return _lose
+
+
+def _assert_lost(user, brand):
+    [item] = _history(user, brand)
+    detail = user.get(f"/brands/{brand['id']}/generations/{item['id']}").json()
+    assert (detail["status"], detail["error_code"]) == ("failed", "LOST")
+    assert "You may have been charged" in detail["error_message"]
+    assert detail["image_url"] is None
+
+
+@both_providers
+def test_success_after_being_marked_failed_changes_nothing(
+    alice, brand, supabase, providers, lose, provider
+):
+    providers.meanwhile(lose)
+
+    response = _generate(alice, brand, provider=provider)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "LOST"
+    assert "You may have been charged" in response.json()["error"]["message"]
+    _assert_lost(alice, brand)
+    assert supabase.storage.files == {}
+
+
+def test_failure_after_being_marked_failed_changes_nothing(
+    alice, brand, providers, lose
+):
+    providers.meanwhile(lose)
+    providers.fail_with(500, {"error": {"message": "Down"}})
+
+    assert _generate(alice, brand).status_code == 502
+
+    _assert_lost(alice, brand)
+
+
+def _delete_generation(alice, brand, supabase):
+    [row] = supabase.rows["generations"]
+    url = f"/brands/{brand['id']}/generations/{row['id']}"
+    assert alice.delete(url).status_code == 204
+
+
+def _delete_brand(alice, brand, _supabase):
+    response = alice.request(
+        "DELETE", f"/brands/{brand['id']}", json={"confirm_name": brand["name"]}
+    )
+    assert response.status_code == 204
+
+
+both_deletions = pytest.mark.parametrize("delete", [_delete_generation, _delete_brand])
+
+
+@both_deletions
+@pytest.mark.parametrize("fails", [False, True], ids=["success", "failure"])
+def test_outcome_after_a_deletion_leaves_nothing_behind(
+    alice, brand, supabase, providers, delete, fails
+):
+    providers.meanwhile(lambda: delete(alice, brand, supabase))
+    if fails:
+        providers.fail_with(500, {"error": {"message": "Down"}})
+
+    response = _generate(alice, brand)
+
+    assert response.status_code == (502 if fails else 404)
+    assert supabase.rows["generations"] == []
+    assert supabase.storage.files == {}
+
+
+@both_deletions
+def test_deletion_between_storing_the_image_and_the_outcome_leaves_nothing_behind(
+    alice, brand, supabase, delete
+):
+    supabase.storage.after_upload = lambda: delete(alice, brand, supabase)
+
+    response = _generate(alice, brand)
+
+    _assert_error(response, 404, "GENERATION_NOT_FOUND", "Generation not found")
+    assert supabase.rows["generations"] == []
+    assert supabase.storage.files == {}
+
+
+@both_deletions
+def test_success_during_a_deletion_leaves_nothing_behind(
+    alice, brand, supabase, providers, delete
+):
+    def finish():
+        [row] = supabase.rows["generations"]
+        path = f"brands/{brand['id']}/generations/{row['id']}.png"
+        supabase.storage.files[path] = b"png"
+        row.update(status="succeeded", image_path=path)
+
+    supabase.before_delete = finish
+    providers.meanwhile(lambda: delete(alice, brand, supabase))
+    providers.fail_with(500, {"error": {"message": "Down"}})
+
+    _generate(alice, brand)
+
+    assert supabase.rows["generations"] == []
+    assert supabase.storage.files == {}
+
+
+def test_upload_that_breaks_after_storing_the_image_leaves_no_image(
+    alice, brand, supabase
+):
+    def break_connection():
+        raise ConnectionError
+
+    supabase.storage.after_upload = break_connection
+
+    assert _generate(alice, brand).status_code == 500
+
+    _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
+    assert supabase.storage.files == {}
+
+
+@both_providers
+def test_provider_is_asked_only_once_when_it_is_unavailable(
+    alice, brand, providers, provider
+):
+    providers.fail_with(503, {"error": {"code": 503, "message": "Overloaded"}})
+
+    assert _generate(alice, brand, provider=provider).status_code == 502
+
+    assert len(providers.requests) == 1

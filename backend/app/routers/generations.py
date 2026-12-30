@@ -92,6 +92,8 @@ async def delete_generation(
     client = get_service_client()
     row = generations.find_generation(brand_id, generation_id)
 
+    # A Generation still under way can store its image at any moment.
+    unfinished = row["status"] in generations.UNFINISHED_STATUSES
     image_path = row.get("image_path")
     if image_path:
         try:
@@ -126,6 +128,16 @@ async def delete_generation(
             502, "DELETE_FAILED",
             "Failed to delete the generation. Please try again.",
         )
+
+    if unfinished:
+        image_path = generations.generation_image_path(brand_id, generation_id)
+        try:
+            client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
+        except Exception as exc:
+            logger.warning(
+                "late image delete failed brand_id=%s generation_id=%s path=%s error=%s",
+                brand_id, generation_id, image_path, exc,
+            )
 
     logger.info(
         "generation deleted brand_id=%s generation_id=%s",
