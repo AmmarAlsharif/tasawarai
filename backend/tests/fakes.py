@@ -1,10 +1,12 @@
 """In-memory stand-ins for outside services, for tests that go through the HTTP API."""
 
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
 from postgrest.exceptions import APIError
+from storage3.exceptions import StorageApiError
 
 
 class FakeSupabase:
@@ -24,14 +26,46 @@ class FakeSupabase:
             "updated_at": now,
         },
         "brand_kits": lambda now: {"created_at": now, "updated_at": now},
+        "provider_keys": lambda now: {
+            "id": str(uuid4()),
+            "label": None,
+            "key_hint": None,
+            "is_active": True,
+            "is_valid": None,
+            "last_validated_at": None,
+            "last_validation_error": None,
+            "last_used_at": None,
+            "created_at": now,
+            "updated_at": now,
+        },
+        "generations": lambda now: {
+            "id": str(uuid4()),
+            "logo_mode": "none",
+            "status": "pending",
+            "provider_request_id": None,
+            "image_path": None,
+            "error_code": None,
+            "error_message": None,
+            "created_at": now,
+            "updated_at": now,
+            "completed_at": None,
+        },
     }
 
     def __init__(self):
         self.rows = {name: [] for name in self._DEFAULTS}
+        self.secrets = {}
+        self.storage = FakeStorage()
         self._now = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     def table(self, name):
         return _FakeQuery(self, name)
+
+    def rpc(self, function, params):
+        if function != "read_vault_secret":
+            raise NotImplementedError(function)
+        secret = self.secrets.get(params["secret_id"])
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=secret))
 
     def tick(self) -> str:
         """Advance the database clock, so rows never share a timestamp."""
@@ -71,21 +105,49 @@ class FakeSupabase:
                 )
 
 
+class FakeStorage:
+    """Supabase Storage, with every bucket's files in ``files`` by path."""
+
+    def __init__(self):
+        self.files = {}
+        self.remove_error = None
+
+    def from_(self, _bucket):
+        return self
+
+    def upload(self, path, file, file_options):
+        if path in self.files and file_options.get("upsert") != "true":
+            raise StorageApiError("The resource already exists", "Duplicate", 409)
+        self.files[path] = file
+
+    def download(self, path):
+        if path not in self.files:
+            raise StorageApiError("Object not found", "not_found", 404)
+        return self.files[path]
+
+    def remove(self, paths):
+        if self.remove_error is not None:
+            raise self.remove_error
+        for path in paths:
+            self.files.pop(path, None)
+
+
 class _FakeQuery:
     def __init__(self, db, table):
         self._db = db
         self._table = table
         self._run = None
         self._filters = []
-        self._order = None
+        self._orders = []
+        self._limit = None
         self._single = False
 
     def select(self, columns):
         def run():
             rows = self._matching()
-            if self._order:
-                column, desc = self._order
+            for column, desc in reversed(self._orders):
                 rows = sorted(rows, key=lambda r: r[column], reverse=desc)
+            rows = rows[: self._limit]
             if columns == "*":
                 return [dict(row) for row in rows]
             names = [c.strip() for c in columns.split(",")]
@@ -103,6 +165,16 @@ class _FakeQuery:
             dict(self._db.update_row(self._table, row, values))
             for row in self._matching()
         ]
+        return self
+
+    def delete(self):
+        def run():
+            deleted = self._matching()
+            kept = [r for r in self._db.rows[self._table] if r not in deleted]
+            self._db.rows[self._table] = kept
+            return deleted
+
+        self._run = run
         return self
 
     def upsert(self, values, on_conflict, ignore_duplicates=False):
@@ -125,8 +197,22 @@ class _FakeQuery:
         self._filters.append(lambda row: row[column] in values)
         return self
 
+    def or_(self, filters):
+        """Supports only "comes after this row" in newest-first order."""
+        match = re.fullmatch(
+            r"created_at\.lt\.(.+),and\(created_at\.eq\.\1,id\.lt\.(.+)\)", filters
+        )
+        if match is None:
+            raise NotImplementedError(filters)
+        self._filters.append(lambda row: (row["created_at"], row["id"]) < match.groups())
+        return self
+
     def order(self, column, desc=False):
-        self._order = (column, desc)
+        self._orders.append((column, desc))
+        return self
+
+    def limit(self, size):
+        self._limit = size
         return self
 
     def maybe_single(self):
