@@ -63,16 +63,51 @@ class FakeSupabase:
         self.rows = {name: [] for name in self._DEFAULTS}
         self.secrets = {}
         self.storage = FakeStorage()
+        self.before_delete = lambda: None
         self._now = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     def table(self, name):
         return _FakeQuery(self, name)
 
     def rpc(self, function, params):
-        if function != "read_vault_secret":
+        run = {
+            "read_vault_secret": lambda: self.secrets.get(params["secret_id"]),
+            "delete_vault_secret": lambda: self.secrets.pop(params["secret_id"], None),
+            "fail_lost_generations": lambda: self._fail_lost(params["p_user_id"]),
+        }.get(function)
+        if run is None:
             raise NotImplementedError(function)
-        secret = self.secrets.get(params["secret_id"])
-        return SimpleNamespace(execute=lambda: SimpleNamespace(data=secret))
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=run()))
+
+    def _fail_lost(self, user_id):
+        """Mirrors migration 00018, which test_database.py runs for real."""
+        brand_ids = {
+            brand["id"]
+            for brand in self.rows["brands"]
+            if brand["owner_user_id"] == user_id
+        }
+        for row in self.rows["generations"]:
+            if (
+                row["brand_id"] in brand_ids
+                and row["status"] in ("pending", "processing")
+                and datetime.fromisoformat(row["created_at"])
+                <= self._now - timedelta(minutes=5)
+            ):
+                self.update_row(
+                    "generations",
+                    row,
+                    {
+                        "status": "failed",
+                        "error_code": "LOST",
+                        "error_message": "This generation was interrupted before it "
+                        "finished. You may have been charged by the provider.",
+                        "completed_at": self._now.isoformat(),
+                    },
+                )
+
+    def pass_time(self, **duration):
+        """Move the database clock forward, e.g. ``pass_time(minutes=6)``."""
+        self._now += timedelta(**duration)
 
     def tick(self) -> str:
         """Advance the database clock, so rows never share a timestamp."""
@@ -91,6 +126,13 @@ class FakeSupabase:
         if "updated_at" in row:
             row["updated_at"] = self.tick()
         return row
+
+    def delete_rows_of_brands(self, brand_ids):
+        """The ON DELETE CASCADE from brands."""
+        for table in ("brand_kits", "provider_keys", "generations"):
+            self.rows[table] = [
+                row for row in self.rows[table] if row["brand_id"] not in brand_ids
+            ]
 
     def _check_unique(self, table, candidate, replacing=None):
         if table != "brands":
@@ -118,6 +160,7 @@ class FakeStorage:
     def __init__(self):
         self.files = {}
         self.remove_error = None
+        self.after_upload = lambda: None
 
     def from_(self, _bucket):
         return self
@@ -126,6 +169,7 @@ class FakeStorage:
         if path in self.files and file_options.get("upsert") != "true":
             raise StorageApiError("The resource already exists", "Duplicate", 409)
         self.files[path] = file
+        self.after_upload()
 
     def download(self, path):
         if path not in self.files:
@@ -176,9 +220,12 @@ class _FakeQuery:
 
     def delete(self):
         def run():
+            self._db.before_delete()
             deleted = self._matching()
             kept = [r for r in self._db.rows[self._table] if r not in deleted]
             self._db.rows[self._table] = kept
+            if self._table == "brands":
+                self._db.delete_rows_of_brands({brand["id"] for brand in deleted})
             return deleted
 
         self._run = run

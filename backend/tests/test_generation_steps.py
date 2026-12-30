@@ -72,3 +72,20 @@ async def test_running_reports_a_provider_failure(alice_id, brand, supabase, pro
 
     assert failure.value.code == "PROVIDER_SERVER_ERROR"
     assert _statuses(supabase) == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_generation_marked_failed_before_it_ran_never_reaches_the_provider(
+    alice, alice_id, brand, supabase, providers
+):
+    checked = check_generation(UUID(brand["id"]), alice_id, REQUEST)
+    generation_id = create_generation(checked)
+    supabase.pass_time(minutes=5)
+    alice.get(f"/brands/{brand['id']}/generations")
+
+    with pytest.raises(ProviderFailedError) as failure:
+        await run_generation(checked, generation_id)
+
+    assert failure.value.code == "LOST"
+    assert providers.requests == []
+    assert _statuses(supabase) == ["failed"]
