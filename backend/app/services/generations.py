@@ -11,6 +11,7 @@ import logging
 from binascii import Error as BinasciiError
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID, uuid4
 
 from starlette.concurrency import run_in_threadpool
@@ -66,8 +67,8 @@ PROMPT_EXCERPT_LENGTH = 120
 _ROW_WITH_AGENT = "*, agent_connections(name)"
 
 UNFINISHED_STATUSES = ["pending", "processing"]
+FINISHED_STATUSES = [s.value for s in GenerationHistoryStatusEnum]
 
-_VALID_HISTORY_STATUSES = {s.value for s in GenerationHistoryStatusEnum}
 _VALID_HISTORY_PROVIDERS = {p.value for p in ProviderEnum}
 
 
@@ -146,16 +147,26 @@ def create_generation(checked: CheckedGeneration) -> UUID:
     return UUID(values["id"])
 
 
+AgentStartOutcome = Literal[
+    "created",
+    "existing",
+    "no_spending_permission",
+    "disconnected",
+    "brand_not_found",
+    "daily_limit",
+    "unfinished_limit",
+]
+
+
 @dataclass(frozen=True, slots=True)
 class AgentGenerationStart:
     """What the database made of an Agent's request.
 
-    ``outcome`` is "created", "existing", "no_spending_permission", "disconnected",
-    "brand_not_found", "daily_limit" or "unfinished_limit". Only the first two come with the
-    Generation's row, and only a reached Agent Limit with when to try again.
+    Only "created" and "existing" come with the Generation's row, and only a reached
+    Agent Limit with when to try again.
     """
 
-    outcome: str
+    outcome: AgentStartOutcome
     row: dict | None
     retry_at: datetime | None
     retry_in_seconds: int | None
@@ -477,7 +488,7 @@ def list_generations(
 
     if provider is not None and provider not in _VALID_HISTORY_PROVIDERS:
         raise InvalidHistoryQueryError(f"Invalid provider filter: {provider}")
-    if status is not None and status not in _VALID_HISTORY_STATUSES:
+    if status is not None and status not in FINISHED_STATUSES:
         raise InvalidHistoryQueryError(f"Invalid status filter: {status}")
 
     fail_lost_generations(user_id)
@@ -486,7 +497,7 @@ def list_generations(
         .table("generations")
         .select(_ROW_WITH_AGENT)
         .eq("brand_id", str(brand_id))
-        .in_("status", ["succeeded", "failed"])
+        .in_("status", FINISHED_STATUSES)
     )
     if provider:
         query = query.eq("provider", provider)
@@ -566,7 +577,7 @@ def get_finished_generation(
     # History exposes only terminal generations. A non-terminal row (pending/
     # processing, so still under way) would fail
     # GenerationDetailResponse's status enum, so treat it as not-found here.
-    if row["status"] not in ("succeeded", "failed"):
+    if row["status"] not in FINISHED_STATUSES:
         raise GenerationNotFoundError
 
     logger.info(
@@ -752,24 +763,37 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
 
 
 def build_response(row: dict, brand_name: str) -> GenerationResponse:
-    image_url = _build_public_image_url(row.get("image_path"))
-    return GenerationResponse(
-        id=row["id"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        image_url=image_url,
-        download_filename=_derive_download_filename(image_url, row, brand_name),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
+    return GenerationResponse(**_response_fields(row, brand_name))
+
+
+def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
+    return GenerationDetailResponse(
+        **_response_fields(row, brand_name),
+        **_source_fields(row),
+        provider_request_id=row.get("provider_request_id"),
     )
+
+
+def _response_fields(row: dict, brand_name: str) -> dict:
+    """What is shown of a single Generation, whoever asks."""
+    image_url = _build_public_image_url(row.get("image_path"))
+    return {
+        "id": row["id"],
+        "prompt": row["prompt"],
+        "provider": row["provider"],
+        "model": row["model"],
+        "platform_preset": row["platform_preset"],
+        "width": row["width"],
+        "height": row["height"],
+        "logo_mode": row["logo_mode"],
+        "status": row["status"],
+        "image_url": image_url,
+        "download_filename": _derive_download_filename(image_url, row, brand_name),
+        "error_code": row.get("error_code"),
+        "error_message": row.get("error_message"),
+        "created_at": row["created_at"],
+        "completed_at": row.get("completed_at"),
+    }
 
 
 def _build_public_image_url(image_path: str | None) -> str | None:
@@ -843,26 +867,3 @@ def _source_fields(row: dict) -> dict:
         "source": row["source"],
         "agent_name": connection["name"] if connection else None,
     }
-
-
-def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
-    image_url = _build_public_image_url(row.get("image_path"))
-    return GenerationDetailResponse(
-        id=row["id"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        provider_request_id=row.get("provider_request_id"),
-        image_url=image_url,
-        download_filename=_derive_download_filename(image_url, row, brand_name),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-        **_source_fields(row),
-    )

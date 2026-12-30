@@ -3,12 +3,12 @@
 import asyncio
 import io
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
 
 import pytest
 from PIL import Image
 
 from app.config import settings
+from tests.web_client import assert_error
 
 PUBLIC_URL = f"{settings.SUPABASE_URL}/storage/v1/object/public/brand-assets/"
 COMPLETE_KIT = {
@@ -36,12 +36,10 @@ LOGO_REQUIRED = (
 )
 TIMEOUT = (502, "TIMEOUT", "The request took too long to complete. Please try again.")
 
+# No test may reach a real Provider.
+pytestmark = pytest.mark.usefixtures("providers")
+
 both_providers = pytest.mark.parametrize("provider", ["openai", "gemini"])
-
-
-@pytest.fixture(autouse=True)
-def _no_real_provider_calls(providers):
-    pass
 
 
 @pytest.fixture
@@ -108,13 +106,6 @@ def _has_logo_stamp(supabase, image_url):
     image = _stored_image(supabase, image_url).convert("RGB")
     red, green, blue = image.getpixel((image.width - 60, image.height - 60))
     return red > 200 and green < 150 and blue < 150
-
-
-def _assert_error(response, status, code, message):
-    assert response.status_code == status
-    error = response.json()["error"]
-    assert (error["code"], error["message"]) == (code, message)
-    UUID(error["request_id"])
 
 
 def _assert_failed_in_history(user, brand, code, message):
@@ -233,7 +224,7 @@ def test_logo_modes(
 def test_stamping_a_missing_logo_is_refused(alice, brand, providers, logo_mode):
     response = _generate(alice, brand, logo_mode=logo_mode)
 
-    _assert_error(response, *LOGO_REQUIRED)
+    assert_error(response, *LOGO_REQUIRED)
     assert providers.requests == []
     assert _history(alice, brand) == []
 
@@ -255,7 +246,7 @@ def test_no_active_key_is_refused(alice, supabase, providers, provider):
 
     response = _generate(alice, brand, provider=provider)
 
-    _assert_error(
+    assert_error(
         response,
         400,
         "NO_ACTIVE_KEY",
@@ -269,7 +260,7 @@ def test_no_active_key_is_refused(alice, supabase, providers, provider):
 def test_missing_logo_is_reported_before_missing_key(alice):
     brand = alice.post("/brands", json={"name": "Acme"}).json()
 
-    _assert_error(_generate(alice, brand, logo_mode="both"), *LOGO_REQUIRED)
+    assert_error(_generate(alice, brand, logo_mode="both"), *LOGO_REQUIRED)
 
 
 def test_key_missing_from_the_vault_fails_the_generation(
@@ -280,7 +271,7 @@ def test_key_missing_from_the_vault_fails_the_generation(
     response = _generate(alice, brand)
 
     message = "Your provider key was rejected. Please check your keys."
-    _assert_error(response, 502, "INVALID_KEY", message)
+    assert_error(response, 502, "INVALID_KEY", message)
     assert providers.requests == []
     _assert_failed_in_history(alice, brand, "INVALID_KEY", message)
 
@@ -299,7 +290,7 @@ def test_key_missing_from_the_vault_fails_the_generation(
 def test_invalid_request_is_refused(alice, brand, supabase, providers, overrides):
     response = _generate(alice, brand, **overrides)
 
-    _assert_error(response, 400, "VALIDATION_ERROR", "Invalid request payload")
+    assert_error(response, 400, "VALIDATION_ERROR", "Invalid request payload")
     assert providers.requests == []
     assert supabase.rows["generations"] == []
 
@@ -337,7 +328,7 @@ def test_provider_error_fails_the_generation(alice, brand, supabase, providers, 
         "The provider is currently rate-limiting your account. "
         "Please try again in a moment."
     )
-    _assert_error(response, 502, "RATE_LIMITED", message)
+    assert_error(response, 502, "RATE_LIMITED", message)
     _assert_failed_in_history(alice, brand, "RATE_LIMITED", message)
     assert supabase.storage.files == {}
 
@@ -351,7 +342,7 @@ def test_provider_returning_no_image_fails_the_generation(
     response = _generate(alice, brand, provider=provider)
 
     message = "The provider returned no image. Please try again."
-    _assert_error(response, 502, "EMPTY_RESPONSE", message)
+    assert_error(response, 502, "EMPTY_RESPONSE", message)
     _assert_failed_in_history(alice, brand, "EMPTY_RESPONSE", message)
 
 
@@ -362,7 +353,7 @@ def test_unreachable_provider_fails_the_generation(alice, brand, providers, prov
     response = _generate(alice, brand, provider=provider)
 
     message = "Could not reach the provider. Please check your connection and try again."
-    _assert_error(response, 502, "NETWORK", message)
+    assert_error(response, 502, "NETWORK", message)
     _assert_failed_in_history(alice, brand, "NETWORK", message)
 
 
@@ -372,7 +363,7 @@ def test_silent_provider_times_out(alice, brand, providers, provider):
 
     response = _generate(alice, brand, provider=provider)
 
-    _assert_error(response, *TIMEOUT)
+    assert_error(response, *TIMEOUT)
     _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
 
 
@@ -393,7 +384,7 @@ def test_slow_provider_is_given_up_on_after_two_minutes(
     response = _generate(alice, brand, provider=provider)
 
     assert timeouts == [120]
-    _assert_error(response, *TIMEOUT)
+    assert_error(response, *TIMEOUT)
     _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
 
 
@@ -403,7 +394,7 @@ def test_failure_on_our_side_hides_the_details(alice, brand, supabase):
 
     response = _generate(alice, brand, logo_mode="watermark")
 
-    _assert_error(
+    assert_error(
         response, 500, "INTERNAL_ERROR", "Something went wrong. Please try again."
     )
     _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
@@ -495,7 +486,7 @@ def test_deletion_between_storing_the_image_and_the_outcome_leaves_nothing_behin
 
     response = _generate(alice, brand)
 
-    _assert_error(response, 404, "GENERATION_NOT_FOUND", "Generation not found")
+    assert_error(response, 404, "GENERATION_NOT_FOUND", "Generation not found")
     assert supabase.rows["generations"] == []
     assert supabase.storage.files == {}
 

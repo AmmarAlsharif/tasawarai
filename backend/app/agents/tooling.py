@@ -10,7 +10,6 @@ Agent gets the same shape, as JSON text in a tool result marked as an error:
 where the User can fix the problem, or null.
 """
 
-import inspect
 import json
 import logging
 from collections.abc import Callable
@@ -107,35 +106,19 @@ def agent_tool(server: MCPServer, annotations: ToolAnnotations) -> Callable:
     """Register a function as a tool, turning what it raises into an error result.
 
     Like ``server.tool``: the name, docstring and type hints describe the tool to the
-    Agent. A plain function runs on a worker thread, so it may block; an async one runs
-    on the event loop and must not.
+    Agent. It must be a plain function, not an async one. It runs on a worker thread, so
+    it may block.
     """
 
     def register(function: Callable) -> Callable:
-        def failed(exc: Exception, arguments: dict) -> CallToolResult:
-            return _error_result(_describe(exc, function, annotations, arguments))
-
-        if inspect.iscoroutinefunction(function):
-
-            @wraps(function)
-            async def tool(**arguments: Any) -> Any:
-                try:
-                    return await function(**arguments)
-                except MCPError:  # the SDK's own way to answer with a protocol error
-                    raise
-                except Exception as exc:
-                    return failed(exc, arguments)
-
-        else:
-
-            @wraps(function)
-            def tool(**arguments: Any) -> Any:
-                try:
-                    return function(**arguments)
-                except MCPError:
-                    raise
-                except Exception as exc:
-                    return failed(exc, arguments)
+        @wraps(function)
+        def tool(**arguments: Any) -> Any:
+            try:
+                return function(**arguments)
+            except MCPError:  # the SDK's own way to answer with a protocol error
+                raise
+            except Exception as exc:
+                return _error_result(_describe(exc, function, annotations, arguments))
 
         server.tool(annotations=annotations)(tool)
         return tool
@@ -161,7 +144,7 @@ def _describe(
 
 
 def _error_result(error: AgentToolError) -> CallToolResult:
-    # Only as text: some clients check structured content against the tool's output
+    # Only as text: some Agents check structured content against the tool's output
     # schema even when the result is an error, and would hide this one.
     body = {
         "code": error.code,

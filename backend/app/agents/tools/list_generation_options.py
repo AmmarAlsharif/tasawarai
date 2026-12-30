@@ -58,7 +58,7 @@ class Block(BaseModel):
 
 
 class GenerationOptionList(BaseModel):
-    can_generate: bool
+    ready_to_generate: bool
     providers: list[ProviderOption]
     platform_presets: list[PlatformPresetOption]
     logo_modes: list[LogoModeOption]
@@ -71,7 +71,7 @@ def register(server: MCPServer) -> None:
     def list_generation_options(brand_id: UUID) -> GenerationOptionList:
         """Show what a Brand can generate now, and what is blocking the rest.
 
-        can_generate is true once you may generate images and at least one Provider is
+        ready_to_generate is true once you may generate images and at least one Provider is
         available. Each entry in blocks rules something out and links to the page where
         the user can fix it. brand_kit says whether the Brand Kit is applied to images.
         """
@@ -84,7 +84,7 @@ def register(server: MCPServer) -> None:
         blocks += [as_tool_error(refusal, brand_id) for refusal in options.refusals]
 
         return GenerationOptionList(
-            can_generate=connection.can_generate and bool(options.providers),
+            ready_to_generate=connection.can_generate and bool(options.providers),
             providers=[
                 ProviderOption(id=provider, available=provider in options.providers)
                 for provider in ProviderEnum

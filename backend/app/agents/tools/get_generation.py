@@ -25,7 +25,7 @@ def register(server: MCPServer) -> None:
         generation = generations.get_generation(
             brand_id, current_connection().user_id, generation_id
         )
-        # Repeated as text, because some clients read nothing else.
+        # Repeated as text, because some Agents read nothing else.
         content = [TextContent(type="text", text=generation.model_dump_json())]
         if generation.status is GenerationStatusEnum.succeeded:
             preview = generations.load_preview(brand_id, generation_id)

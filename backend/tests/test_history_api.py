@@ -2,12 +2,12 @@
 
 import base64
 import json
-from uuid import UUID
 
 import pytest
 from storage3.exceptions import StorageApiError
 
 from app.config import settings
+from tests.web_client import assert_error
 
 UNKNOWN_ID = "00000000-0000-0000-0000-000000000001"
 PUBLIC_URL = f"{settings.SUPABASE_URL}/storage/v1/object/public/brand-assets/"
@@ -69,13 +69,6 @@ def _list(user, history_url, **params):
 
 def _ids(rows):
     return [row["id"] for row in rows]
-
-
-def _assert_error(response, status, code, message):
-    assert response.status_code == status
-    error = response.json()["error"]
-    assert (error["code"], error["message"]) == (code, message)
-    UUID(error["request_id"])
 
 
 def test_empty_history(alice, history_url):
@@ -178,7 +171,7 @@ def test_history_filters(alice, history_url, add_generation):
 def test_unknown_filters_are_refused(alice, history_url, params, message):
     response = alice.get(history_url, params=params)
 
-    _assert_error(response, 400, "VALIDATION_ERROR", message)
+    assert_error(response, 400, "VALIDATION_ERROR", message)
 
 
 def test_history_pages_through_every_generation(alice, history_url, add_generation):
@@ -237,7 +230,7 @@ def _cursor(payload: bytes) -> str:
 def test_malformed_cursor_is_refused(alice, history_url, cursor):
     response = alice.get(history_url, params={"cursor": cursor})
 
-    _assert_error(response, 400, "VALIDATION_ERROR", "Invalid cursor")
+    assert_error(response, 400, "VALIDATION_ERROR", "Invalid cursor")
 
 
 def test_detail_of_a_successful_generation(alice, history_url, add_generation):
@@ -284,7 +277,7 @@ def test_detail_of_a_failed_generation(alice, history_url, add_generation):
 def test_unfinished_generation_has_no_detail(alice, history_url, add_generation, status):
     row = add_generation(status)
 
-    _assert_error(alice.get(f"{history_url}/{row['id']}"), *NOT_FOUND)
+    assert_error(alice.get(f"{history_url}/{row['id']}"), *NOT_FOUND)
 
 
 @pytest.mark.parametrize("status", ["pending", "processing"])
@@ -319,7 +312,7 @@ def test_generation_unfinished_for_less_than_five_minutes_is_left_alone(
     supabase.pass_time(minutes=4, seconds=50)
 
     assert _list(alice, history_url)["items"] == []
-    _assert_error(alice.get(f"{history_url}/{row['id']}"), *NOT_FOUND)
+    assert_error(alice.get(f"{history_url}/{row['id']}"), *NOT_FOUND)
     assert row["status"] == "processing"
 
 
@@ -354,8 +347,8 @@ def test_generation_of_another_brand_looks_nonexistent(
 
     for generation_id in (row["id"], UNKNOWN_ID):
         url = f"{history_url}/{generation_id}"
-        _assert_error(alice.get(url), *NOT_FOUND)
-        _assert_error(alice.delete(url), *NOT_FOUND)
+        assert_error(alice.get(url), *NOT_FOUND)
+        assert_error(alice.delete(url), *NOT_FOUND)
     assert supabase.rows["generations"] == [row]
 
 
@@ -398,7 +391,7 @@ def test_generation_is_kept_when_its_image_cannot_be_deleted(
 
     response = alice.delete(f"{history_url}/{row['id']}")
 
-    _assert_error(
+    assert_error(
         response,
         502,
         "STORAGE_DELETE_FAILED",

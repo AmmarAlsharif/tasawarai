@@ -58,8 +58,9 @@ def register(server: MCPServer) -> None:
         request_id and details: you get the original Generation and nothing is charged
         twice.
 
-        All the user's agents together may have only a few unfinished images at once,
-        and start a limited number per 24 hours. A refusal says when to try again.
+        All the user's agents together may have only a few unfinished Generations at
+        once, and start a limited number per 24 hours, failed ones included. A refusal
+        says when to try again.
         """
         connection = current_connection()
         request = GenerateRequest(
@@ -121,16 +122,16 @@ def _start(
             raise AgentToolError(
                 "DAILY_LIMIT_REACHED",
                 "The user's agents may start at most "
-                f"{settings.AGENT_MAX_DAILY_GENERATIONS} images per 24 hours, failed "
-                f"ones included. Try again {_describe_wait(start)}.",
+                f"{settings.AGENT_MAX_DAILY_GENERATIONS} Generations per 24 hours, "
+                f"failed ones included. Try again {_describe_wait(start)}.",
                 retryable=True,
             )
         case "unfinished_limit":
             raise AgentToolError(
                 "UNFINISHED_LIMIT_REACHED",
                 "The user's agents may have at most "
-                f"{settings.AGENT_MAX_UNFINISHED_GENERATIONS} unfinished images at "
-                "once. Try again when one of them finishes, at the latest "
+                f"{settings.AGENT_MAX_UNFINISHED_GENERATIONS} unfinished Generations "
+                "at once. Try again when one of them finishes, at the latest "
                 f"{_describe_wait(start)}.",
                 retryable=True,
             )

@@ -72,7 +72,7 @@ def _available(options):
 def test_a_new_brand_reports_everything_blocking_it_and_where_to_fix_it(agent, brand):
     options = _options(agent, brand)
 
-    assert options["can_generate"] is False
+    assert options["ready_to_generate"] is False
     assert _available(options["providers"]) == []
     assert _available(options["logo_modes"]) == ["none", "prompt"]
     page = "https://app.example.com"
@@ -94,7 +94,7 @@ def test_nothing_blocks_a_brand_that_is_ready(
 
     options = _options(agent, brand)
 
-    assert options["can_generate"] is True
+    assert options["ready_to_generate"] is True
     assert options["blocks"] == []
     assert _available(options["providers"]) == ["openai", "gemini"]
     assert _available(options["logo_modes"]) == ["none", "prompt", "watermark", "both"]
@@ -106,7 +106,7 @@ def test_one_active_key_is_enough_to_generate(agent, brand, allow_spending, add_
 
     options = _options(agent, brand)
 
-    assert options["can_generate"] is True
+    assert options["ready_to_generate"] is True
     assert _available(options["providers"]) == ["gemini"]
 
 
@@ -115,7 +115,7 @@ def test_a_key_does_not_help_without_spending_permission(agent, brand, add_key):
 
     options = _options(agent, brand)
 
-    assert options["can_generate"] is False
+    assert options["ready_to_generate"] is False
     assert _available(options["providers"]) == ["openai"]
 
 

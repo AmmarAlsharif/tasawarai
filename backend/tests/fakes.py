@@ -9,6 +9,8 @@ from uuid import uuid4
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageApiError
 
+UNFINISHED = ("pending", "processing")
+
 
 class FakeSupabase:
     """Behaves like the Supabase client for the tables in ``_DEFAULTS``.
@@ -133,7 +135,7 @@ class FakeSupabase:
             return self._limit_reached(
                 "daily_limit", today[-request["max_daily"]], timedelta(hours=24)
             )
-        unfinished = [r for r in of_agents if r["status"] in ("pending", "processing")]
+        unfinished = [r for r in of_agents if r["status"] in UNFINISHED]
         if len(unfinished) >= request["max_unfinished"]:
             return self._limit_reached(
                 "unfinished_limit",
@@ -165,7 +167,7 @@ class FakeSupabase:
         for row in self.rows["generations"]:
             if (
                 row["brand_id"] in brand_ids
-                and row["status"] in ("pending", "processing")
+                and row["status"] in UNFINISHED
                 and datetime.fromisoformat(row["created_at"])
                 <= self._now - timedelta(minutes=5)
             ):
