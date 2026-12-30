@@ -64,6 +64,18 @@ def test_agent_access_is_off_by_default():
     assert Settings(_env_file=None).MCP_ENABLED is False
 
 
+def test_the_operator_can_change_the_agent_limits(monkeypatch):
+    defaults = Settings(_env_file=None)
+    monkeypatch.setenv("AGENT_MAX_UNFINISHED_GENERATIONS", "5")
+    monkeypatch.setenv("AGENT_MAX_DAILY_GENERATIONS", "100")
+    changed = Settings(_env_file=None)
+
+    assert defaults.AGENT_MAX_UNFINISHED_GENERATIONS == 3
+    assert defaults.AGENT_MAX_DAILY_GENERATIONS == 50
+    assert changed.AGENT_MAX_UNFINISHED_GENERATIONS == 5
+    assert changed.AGENT_MAX_DAILY_GENERATIONS == 100
+
+
 @pytest.mark.parametrize("path", ["/mcp", METADATA_PATH, METADATA_PATH[:-4]])
 def test_nothing_is_served_while_agent_access_is_off(monkeypatch, agent_token, path):
     monkeypatch.setattr(settings, "MCP_ENABLED", False)

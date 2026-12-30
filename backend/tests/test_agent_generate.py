@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from app.config import settings
 from tests.agent_client import CODEX
 
 ACCOUNT_PAGE = "https://app.example.com/account"
@@ -397,6 +398,113 @@ def test_a_repeat_that_arrives_at_the_same_moment_starts_nothing(
         assert _refused(agent, brand, prompt=prompt).code == "REQUEST_ID_REUSED"
     _finish(agent, brand, first[0])
     assert len(providers.requests) == 1
+
+
+# --- Agent Limits ---
+
+
+@pytest.fixture
+def codex(connect_agent, alice, agent):
+    """Alice's other Agent, also with Spending Permission."""
+    codex = connect_agent("alice", CODEX)
+    codex.call("list_brands")
+    _set_spending(alice, "Codex", True)
+    return codex
+
+
+@pytest.fixture
+def other_brand(alice, add_key):
+    other = alice.post("/brands", json={"name": "Other"}).json()
+    add_key(other)
+    return other
+
+
+def test_a_fourth_unfinished_generation_is_refused_until_one_finishes(
+    agent, codex, brand, other_brand, providers
+):
+    let_them_answer = providers.hold()
+    first = _generate(agent, brand, request_id="1")
+    _generate(codex, brand, request_id="2")
+    _generate(agent, other_brand, request_id="3")
+
+    refusal = _refused(codex, other_brand, request_id="4")
+
+    assert (refusal.code, refusal.retryable) == ("UNFINISHED_LIMIT_REACHED", True)
+    assert "at most 3 unfinished" in refusal.message
+    let_them_answer()
+    _finish(agent, brand, first)
+    assert _generate(codex, other_brand, request_id="4")["id"]
+
+
+def test_the_daily_limit_counts_failures_and_says_when_it_ends(
+    monkeypatch, agent, codex, brand, other_brand, supabase, providers
+):
+    monkeypatch.setattr(settings, "AGENT_MAX_DAILY_GENERATIONS", 2)
+    first = _finish(agent, brand, _generate(agent, brand, request_id="1"))
+    supabase.pass_time(hours=23)
+    providers.fail_with(500, {"error": {"message": "Down"}})
+    second = _generate(codex, other_brand, request_id="2")
+    assert _finish(codex, other_brand, second)["status"] == "failed"
+
+    refusal = _refused(codex, brand, request_id="3")
+
+    assert (refusal.code, refusal.retryable) == ("DAILY_LIMIT_REACHED", True)
+    assert "at most 2 images per 24 hours" in refusal.message
+    assert first["created_at"].startswith("2026-01-01T")
+    first_time = first["created_at"].removeprefix("2026-01-01T").removesuffix("Z")
+    assert f"2026-01-02 {first_time} UTC" in refusal.message
+    supabase.pass_time(hours=1)
+    assert _generate(codex, brand, request_id="3")["id"]
+
+
+def test_a_generation_the_user_deletes_stops_counting(
+    monkeypatch, alice, agent, brand
+):
+    monkeypatch.setattr(settings, "AGENT_MAX_DAILY_GENERATIONS", 1)
+    first = _finish(agent, brand, _generate(agent, brand, request_id="1"))
+    assert _refused(agent, brand, request_id="2").code == "DAILY_LIMIT_REACHED"
+
+    alice.delete(f"/brands/{brand['id']}/generations/{first['id']}")
+
+    assert _generate(agent, brand, request_id="2")["id"] != first["id"]
+
+
+def test_lost_generations_do_not_block_new_ones(agent, brand, supabase, providers):
+    providers.hold()
+    for request_id in ("1", "2", "3"):
+        _generate(agent, brand, request_id=request_id)
+    supabase.pass_time(minutes=5)
+
+    assert _generate(agent, brand, request_id="4")["status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    "limit", ["AGENT_MAX_UNFINISHED_GENERATIONS", "AGENT_MAX_DAILY_GENERATIONS"]
+)
+def test_a_repeat_works_even_when_a_limit_is_reached(
+    monkeypatch, agent, brand, providers, limit
+):
+    monkeypatch.setattr(settings, limit, 1)
+    providers.hold()
+    started = _generate(agent, brand)
+    assert _refused(agent, brand, request_id="another").retryable
+
+    assert _generate(agent, brand)["id"] == started["id"]
+
+
+def test_the_web_app_is_neither_limited_nor_counted(
+    monkeypatch, alice, agent, brand
+):
+    monkeypatch.setattr(settings, "AGENT_MAX_DAILY_GENERATIONS", 1)
+    body = {name: value for name, value in REQUEST.items() if name != "request_id"}
+
+    def generate_in_web_app():
+        return alice.post(f"/brands/{brand['id']}/generate", json=body).status_code
+
+    assert generate_in_web_app() == 200
+    _finish(agent, brand, _generate(agent, brand, request_id="1"))
+    assert _refused(agent, brand, request_id="2").code == "DAILY_LIMIT_REACHED"
+    assert generate_in_web_app() == 200
 
 
 # --- Staying responsive and keeping keys out of sight ---

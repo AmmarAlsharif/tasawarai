@@ -65,6 +65,8 @@ The application is available at `http://localhost:3001`.
 | `CORS_ORIGINS` | No | `http://localhost:3001,...` | Comma-separated allowed origins (must match the host port you expose) |
 | `MCP_ENABLED` | No | `false` | Lets users connect AI agents at `/mcp`. See [Agent access](#agent-access-mcp) |
 | `MCP_PUBLIC_URL` | If `MCP_ENABLED` | — | The exact address Agents connect to: the app's public origin plus `/mcp`, such as `https://app.example.com/mcp` |
+| `AGENT_MAX_UNFINISHED_GENERATIONS` | No | `3` | How many unfinished Generations a user's Agents may have at once. See [Agent Limits](#agent-limits) |
+| `AGENT_MAX_DAILY_GENERATIONS` | No | `50` | How many Generations a user's Agents may start per rolling 24 hours. See [Agent Limits](#agent-limits) |
 
 **Security**: Never commit runtime secrets to version control. Use environment files or secret management systems.
 
@@ -92,6 +94,17 @@ curl http://localhost:3001/.well-known/oauth-protected-resource/mcp
 ```
 
 The backend fetches an Agent's name from the public address it identifies itself with, once, when it first connects. If outgoing HTTPS is blocked, the Agent is listed under that address's host name instead.
+
+### Agent Limits
+
+Agent Limits keep a runaway Agent from flooding a user's Provider account. Each user has their own, shared by all their Agents and Brands:
+
+- `AGENT_MAX_UNFINISHED_GENERATIONS`: unfinished Generations at once. One still unfinished after 5 minutes is marked failed and stops counting.
+- `AGENT_MAX_DAILY_GENERATIONS`: Generations started in the past 24 hours. Failed ones count. Ones the user deletes in the web app don't.
+
+An Agent that reaches a limit is told which one and when to try again. Generating in the web app is never limited and doesn't count.
+
+Both must be at least 1. To change them, restart the backend with the new values. If several copies of the app run, give them all the same values.
 
 ## Verify
 

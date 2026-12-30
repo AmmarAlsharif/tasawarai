@@ -89,7 +89,7 @@ class FakeSupabase:
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=run()))
 
     def _start_agent_generation(self, request):
-        """Mirrors migration 00020, which test_database.py runs for real."""
+        """Mirrors migration 00021, which test_database.py runs for real."""
         self.before_agent_start()
         connection = next(
             (
@@ -116,8 +116,40 @@ class FakeSupabase:
                 return {"outcome": "existing", "generation": dict(row)}
         if not connection["can_generate"]:
             return {"outcome": "no_spending_permission"}
-        row = self.insert_row("generations", {**request, "source": "agent"})
+        self._fail_lost(request["agent_user_id"])
+        of_agents = [
+            row
+            for row in self.rows["generations"]
+            if row["agent_user_id"] == request["agent_user_id"]
+        ]
+        today = [
+            row
+            for row in of_agents
+            if datetime.fromisoformat(row["created_at"])
+            > self._now - timedelta(hours=24)
+        ]
+        if len(today) >= request["max_daily"]:
+            return self._limit_reached(
+                "daily_limit", today[-request["max_daily"]], timedelta(hours=24)
+            )
+        unfinished = [r for r in of_agents if r["status"] in ("pending", "processing")]
+        if len(unfinished) >= request["max_unfinished"]:
+            return self._limit_reached(
+                "unfinished_limit",
+                unfinished[-request["max_unfinished"]],
+                timedelta(minutes=5),
+            )
+        columns = {k: v for k, v in request.items() if not k.startswith("max_")}
+        row = self.insert_row("generations", {**columns, "source": "agent"})
         return {"outcome": "created", "generation": dict(row)}
+
+    def _limit_reached(self, outcome, blocking_row, counts_for):
+        retry_at = datetime.fromisoformat(blocking_row["created_at"]) + counts_for
+        return {
+            "outcome": outcome,
+            "retry_at": retry_at.isoformat(),
+            "retry_in_seconds": int((retry_at - self._now).total_seconds()),
+        }
 
     def _fail_lost(self, user_id):
         """Mirrors migration 00018, which test_database.py runs for real."""

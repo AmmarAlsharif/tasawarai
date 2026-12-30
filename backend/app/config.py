@@ -1,6 +1,6 @@
 from urllib.parse import urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     # to. Tokens are issued for it, so changing it makes every User reconnect.
     MCP_ENABLED: bool = False
     MCP_PUBLIC_URL: str = ""
+    # Agent Limits: what all of one User's Agents together may do, across all Brands.
+    AGENT_MAX_UNFINISHED_GENERATIONS: int = Field(default=3, ge=1)
+    AGENT_MAX_DAILY_GENERATIONS: int = Field(default=50, ge=1)  # per rolling 24 hours
 
     @model_validator(mode="after")
     def _agents_have_an_address(self) -> "Settings":
