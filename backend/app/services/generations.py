@@ -166,7 +166,7 @@ def create_agent_generation(
 ) -> AgentGenerationStart:
     """Store an Agent's Generation as pending, unless the database refuses it.
 
-    One atomic step (migration 00021), so simultaneous requests can't get past it.
+    One atomic step (migration 00020), so simultaneous requests can't get past it.
     Only "created" may be followed by running the Generation.
     """
     result = (

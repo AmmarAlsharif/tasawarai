@@ -70,6 +70,14 @@ The application is available at `http://localhost:3001`.
 
 **Security**: Never commit runtime secrets to version control. Use environment files or secret management systems.
 
+## Release
+
+The backend relies on the newest database migrations even while `MCP_ENABLED` is off: without them, opening History fails. For the release that adds Agent access:
+
+1. Apply `supabase/migrations/00017` to `00020`, all of them and in order, before deploying the new version. They only add to the database, so the version already running keeps working.
+2. Deploy the new version with `MCP_ENABLED` off.
+3. Turn on `MCP_ENABLED` once the steps under [Agent access](#agent-access-mcp) are done.
+
 ## Agent access (MCP)
 
 With `MCP_ENABLED=true`, users can connect AI agents such as Claude Code to the app at `MCP_PUBLIC_URL`. It is off by default, and while off `/mcp` answers 404. The backend doesn't start if it is on without a valid `MCP_PUBLIC_URL`.
@@ -78,7 +86,7 @@ With `MCP_ENABLED=true`, users can connect AI agents such as Claude Code to the 
 
 Before turning it on:
 
-1. Apply the database migrations.
+1. Apply the database migrations and deploy, as described under [Release](#release).
 2. In the Clerk dashboard, set up the OAuth server Agents sign in with:
    - Client ID Metadata Documents (CIMD) on, open to any compatible client
    - Dynamic client registration (DCR) off

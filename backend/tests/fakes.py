@@ -1,5 +1,6 @@
 """In-memory stand-ins for outside services, for tests that go through the HTTP API."""
 
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -89,7 +90,7 @@ class FakeSupabase:
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=run()))
 
     def _start_agent_generation(self, request):
-        """Mirrors migration 00021, which test_database.py runs for real."""
+        """Mirrors migration 00020, which test_database.py runs for real."""
         self.before_agent_start()
         connection = next(
             (
@@ -144,11 +145,14 @@ class FakeSupabase:
         return {"outcome": "created", "generation": dict(row)}
 
     def _limit_reached(self, outcome, blocking_row, counts_for):
-        retry_at = datetime.fromisoformat(blocking_row["created_at"]) + counts_for
+        counts_until = datetime.fromisoformat(blocking_row["created_at"]) + counts_for
+        retry_at = datetime.fromtimestamp(
+            math.ceil(counts_until.timestamp()), timezone.utc
+        )
         return {
             "outcome": outcome,
             "retry_at": retry_at.isoformat(),
-            "retry_in_seconds": int((retry_at - self._now).total_seconds()),
+            "retry_in_seconds": math.ceil((counts_until - self._now).total_seconds()),
         }
 
     def _fail_lost(self, user_id):

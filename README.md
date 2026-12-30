@@ -94,7 +94,7 @@ The app is now running at **http://localhost:3001**.
 
 Check health: `make health` | View logs: `make logs`
 
-> **Port**: The app is mapped to host port `3001` by default. Override with `make up APP_PORT=<port>`. If you change the port, also update `CORS_ORIGINS` in `backend/.env` to match.
+> **Port**: The app is mapped to host port `3001` by default. Override with `make up APP_PORT=<port>`. If you change the port, also update `CORS_ORIGINS` in `backend/.env` to match, and `MCP_PUBLIC_URL` if agent access is on.
 
 ---
 
