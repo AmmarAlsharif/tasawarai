@@ -12,6 +12,27 @@ class ServiceError(Exception):
         super().__init__(self.message)
 
 
+class AgentAccessOffError(ServiceError):
+    """The operator hasn't turned on Agent access (MCP_ENABLED)."""
+
+    code = "AGENT_ACCESS_OFF"
+    message = "Connecting agents is not available"
+
+
+class AgentConnectionNotFoundError(ServiceError):
+    """It doesn't exist or belongs to someone else; callers can't tell which."""
+
+    code = "AGENT_CONNECTION_NOT_FOUND"
+    message = "Agent not found"
+
+
+class AgentDisconnectedError(ServiceError):
+    """The User disconnected this Agent, and only they can allow it again."""
+
+    code = "AGENT_DISCONNECTED"
+    message = "This agent is disconnected. Allow it again first."
+
+
 class BrandNotFoundError(ServiceError):
     """The Brand doesn't exist or belongs to someone else; callers can't tell which."""
 
