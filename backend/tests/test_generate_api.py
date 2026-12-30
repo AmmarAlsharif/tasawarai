@@ -174,7 +174,12 @@ def test_successful_generation(
     [item] = _history(alice, brand)
     assert (item["id"], item["status"]) == (generation["id"], "succeeded")
     detail = alice.get(f"/brands/{brand['id']}/generations/{generation['id']}").json()
-    assert detail == {**generation, "provider_request_id": request_id}
+    assert detail == {
+        **generation,
+        "provider_request_id": request_id,
+        "source": "web",
+        "agent_name": None,
+    }
 
 
 def test_openai_is_asked_for_the_nearest_size_it_supports(alice, brand, providers):

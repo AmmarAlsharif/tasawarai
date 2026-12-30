@@ -13,9 +13,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from starlette.concurrency import run_in_threadpool
+
 from app.config import settings
 from app.core.supabase import get_service_client
 from app.core.vault import read_secret
+from app.models.agent_connection import AgentConnection
 from app.models.generation import (
     GenerateRequest,
     GenerationDetailResponse,
@@ -58,6 +61,9 @@ logger = logging.getLogger(__name__)
 HISTORY_PAGE_SIZE = 24
 
 PROMPT_EXCERPT_LENGTH = 120
+
+# A Generation's row, with the Agent Connection that started it.
+_ROW_WITH_AGENT = "*, agent_connections(name)"
 
 UNFINISHED_STATUSES = ["pending", "processing"]
 
@@ -133,24 +139,121 @@ def get_generation_options(brand_id: UUID, user_id: str) -> GenerationOptions:
 
 def create_generation(checked: CheckedGeneration) -> UUID:
     """Store the Generation as pending and return its id."""
-    request = checked.request
-    generation_id = uuid4()
-    width, height, _label = PLATFORM_PRESETS[request.platform_preset.value]
+    values = _new_generation_values(checked)
     get_service_client().table("generations").insert(
-        {
-            "id": str(generation_id),
-            "brand_id": checked.brand["id"],
-            "prompt": request.prompt,
-            "provider": request.provider.value,
-            "model": MODEL_FOR_PROVIDER[request.provider.value],
-            "platform_preset": request.platform_preset.value,
-            "width": width,
-            "height": height,
-            "logo_mode": request.logo_mode.value,
-            "status": "pending",
-        }
+        {**values, "status": "pending"}
     ).execute()
-    return generation_id
+    return UUID(values["id"])
+
+
+@dataclass(frozen=True, slots=True)
+class AgentGenerationStart:
+    """What the database made of an Agent's request.
+
+    ``outcome`` is "created", "existing", "no_spending_permission", "disconnected" or
+    "brand_not_found". Only the first two come with the Generation's row.
+    """
+
+    outcome: str
+    row: dict | None
+
+
+def create_agent_generation(
+    checked: CheckedGeneration, connection: AgentConnection, request_id: str
+) -> AgentGenerationStart:
+    """Store an Agent's Generation as pending, unless the database refuses it.
+
+    One atomic step (migration 00020), so simultaneous requests can't get past it.
+    Only "created" may be followed by running the Generation.
+    """
+    result = (
+        get_service_client()
+        .rpc(
+            "start_agent_generation",
+            {
+                "p_request": {
+                    **_new_generation_values(checked),
+                    "agent_user_id": connection.user_id,
+                    "agent_connection_id": connection.id,
+                    "agent_request_id": request_id,
+                }
+            },
+        )
+        .execute()
+        .data
+    )
+    return AgentGenerationStart(result["outcome"], result.get("generation"))
+
+
+def find_agent_generation(user_id: str, request_id: str) -> dict | None:
+    """Return the row the User's Agents created with this request identifier, if any."""
+    fail_lost_generations(user_id)
+    rows = (
+        get_service_client()
+        .table("generations")
+        .select("*")
+        .eq("agent_user_id", user_id)
+        .eq("agent_request_id", request_id)
+        .execute()
+        .data
+    )
+    return rows[0] if rows else None
+
+
+def is_same_request(row: dict, brand_id: UUID, request: GenerateRequest) -> bool:
+    """Whether the Generation was made from these details. Its model may differ."""
+    return (
+        row["brand_id"] == str(brand_id)
+        and row["prompt"] == request.prompt
+        and row["provider"] == request.provider.value
+        and row["platform_preset"] == request.platform_preset.value
+        and row["logo_mode"] == request.logo_mode.value
+    )
+
+
+def _new_generation_values(checked: CheckedGeneration) -> dict:
+    request = checked.request
+    width, height, _label = PLATFORM_PRESETS[request.platform_preset.value]
+    return {
+        "id": str(uuid4()),
+        "brand_id": checked.brand["id"],
+        "prompt": request.prompt,
+        "provider": request.provider.value,
+        "model": MODEL_FOR_PROVIDER[request.provider.value],
+        "platform_preset": request.platform_preset.value,
+        "width": width,
+        "height": height,
+        "logo_mode": request.logo_mode.value,
+    }
+
+
+# The event loop only keeps weak references to tasks, so without this a Generation
+# could be garbage-collected midway.
+_background_runs: set[asyncio.Task] = set()
+
+
+def run_in_background(checked: CheckedGeneration, generation_id: UUID) -> None:
+    """Run the Generation without waiting for it. Call this on the event loop.
+
+    The outcome is only stored, never raised. If the backend stops first, the
+    Generation is lost (see docs/adr/0002-generations-run-in-process.md).
+    """
+    task = asyncio.create_task(_run_quietly(checked, generation_id))
+    _background_runs.add(task)
+    task.add_done_callback(_background_runs.discard)
+
+
+async def _run_quietly(checked: CheckedGeneration, generation_id: UUID) -> None:
+    try:
+        await run_generation(checked, generation_id)
+    except ServiceError:
+        pass  # already stored and logged
+    except Exception as exc:
+        # No traceback: it would include the Provider's error, which can echo the key.
+        logger.error(
+            "background run broke generation_id=%s: %s: %s",
+            generation_id, type(exc).__name__, exc,
+        )
 
 
 async def run_generation(
@@ -162,14 +265,14 @@ async def run_generation(
     GenerationCrashedError. If the Generation was marked failed or deleted
     meanwhile, the outcome is dropped, and that failure or a
     GenerationNotFoundError is raised.
+
+    Database, storage and image work runs on worker threads, because other requests
+    share the event loop. Not with asyncio.to_thread: slow Gemini calls can fill up
+    its threads.
     """
     request = checked.request
     brand = checked.brand
     brand_id = brand["id"]
-    width, height, _label = PLATFORM_PRESETS[request.platform_preset.value]
-    aspect_ratio = PRESET_TO_ASPECT_RATIO[request.platform_preset.value]
-    model = MODEL_FOR_PROVIDER[request.provider.value]
-    client = get_service_client()
 
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
@@ -177,114 +280,15 @@ async def run_generation(
         request.platform_preset.value, request.logo_mode.value,
     )
 
-    image_path = generation_image_path(brand_id, generation_id)
-    upload_started = False
     try:
-        # Checked before the Provider is called, so that nobody pays for nothing.
-        if _update_unfinished(generation_id, {"status": "processing"}) is None:
-            raise _ended_early(generation_id)
-
-        full_prompt = compose_full_prompt(
-            user_prompt=request.prompt,
-            brand_context=checked.brand_context,
-            platform=build_platform_context(
-                preset_id=request.platform_preset.value,
-                width=width,
-                height=height,
-                aspect_ratio=aspect_ratio,
-            ),
-            logo_mode=request.logo_mode.value,
-            brand_has_logo=bool(brand.get("logo_path")),
-        )
-
-        api_key = read_secret(checked.active_key["vault_secret_id"])
-        if not api_key:
-            raise ProviderError("INVALID_KEY", ERROR_USER_MESSAGES["INVALID_KEY"])
-
-        try:
-            if request.provider is ProviderEnum.openai:
-                result: ProviderResult = await asyncio.wait_for(
-                    openai_generate(
-                        api_key=api_key,
-                        prompt=full_prompt,
-                        width=width,
-                        height=height,
-                        model=model,
-                    ),
-                    timeout=120.0,
-                )
-            else:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        gemini_generate,
-                        api_key=api_key,
-                        prompt=full_prompt,
-                        aspect_ratio=aspect_ratio,
-                        model=model,
-                    ),
-                    timeout=120.0,
-                )
-        except asyncio.TimeoutError as exc:
-            raise ProviderError(
-                "TIMEOUT",
-                "The request took too long to complete. Please try again.",
-            ) from exc
-        except ProviderError:
-            raise
-        except Exception as exc:
-            code, user_msg = classify_provider_error(exc)
-            # Providers can echo the key in error text, so redact it before logging.
-            logger.warning(
-                "provider error code=%s provider=%s model=%s generation_id=%s: %s: %s",
-                code, request.provider.value, model, generation_id,
-                type(exc).__name__, str(exc).replace(api_key, "<redacted>")[:1000],
-            )
-            raise ProviderError(code, user_msg) from exc
-
-        image_bytes = resize_to_preset(result.image_bytes, width, height)
-
-        if _needs_stamp(request.logo_mode):
-            logo_bytes = client.storage.from_(settings.STORAGE_BUCKET).download(
-                brand["logo_path"]
-            )
-            image_bytes = apply_watermark(image_bytes, logo_bytes)
-
-        upload_started = True
-        client.storage.from_(settings.STORAGE_BUCKET).upload(
-            image_path,
-            image_bytes,
-            {"content-type": "image/png", "upsert": "false"},
-        )
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        row = _update_unfinished(
-            generation_id,
-            {
-                "status": "succeeded",
-                "image_path": image_path,
-                "provider_request_id": result.request_id,
-                "completed_at": now_iso,
-            },
-        )
-
-        try:
-            client.table("provider_keys").update({"last_used_at": now_iso}).eq(
-                "id", checked.active_key["id"]
-            ).execute()
-        except Exception:
-            logger.warning(
-                "Failed to update last_used_at for key %s (non-critical)",
-                checked.active_key["id"],
-            )
-
-        if row is None:
-            _discard_unused_image(generation_id, image_path)
-            raise _ended_early(generation_id)
+        prompt, api_key = await run_in_threadpool(_begin_run, checked, generation_id)
+        result = await _ask_provider(request, generation_id, prompt, api_key)
+        row = await run_in_threadpool(_store_result, checked, generation_id, result)
         logger.info(
             "generate success generation_id=%s brand_id=%s",
             generation_id, brand_id,
         )
-        return _build_response(row, brand["name"])
+        return build_response(row, brand["name"])
 
     except ServiceError as e:
         logger.info(
@@ -293,7 +297,7 @@ async def run_generation(
         )
         raise
     except ProviderError as e:
-        _mark_failed(generation_id, e.code, e.user_message)
+        await run_in_threadpool(_mark_failed, generation_id, e.code, e.user_message)
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
             e.code, generation_id, brand_id,
@@ -304,12 +308,140 @@ async def run_generation(
             "generate pipeline unexpected error generation_id=%s brand_id=%s",
             generation_id, brand_id,
         )
-        _mark_failed(
-            generation_id, "INTERNAL_ERROR", "Internal error"
+        await run_in_threadpool(
+            _mark_failed, generation_id, "INTERNAL_ERROR", "Internal error"
         )
-        if upload_started:
-            _discard_unused_image(generation_id, image_path)
+        # It may have been stored before things broke.
+        await run_in_threadpool(
+            _discard_unused_image,
+            generation_id,
+            generation_image_path(brand_id, generation_id),
+        )
         raise GenerationCrashedError from e
+
+
+def _begin_run(checked: CheckedGeneration, generation_id: UUID) -> tuple[str, str]:
+    """Mark the Generation as processing and return the full prompt and Provider Key."""
+    # Checked before the Provider is called, so that nobody pays for nothing.
+    if _update_unfinished(generation_id, {"status": "processing"}) is None:
+        raise _ended_early(generation_id)
+
+    request = checked.request
+    preset = request.platform_preset.value
+    width, height, _label = PLATFORM_PRESETS[preset]
+    prompt = compose_full_prompt(
+        user_prompt=request.prompt,
+        brand_context=checked.brand_context,
+        platform=build_platform_context(
+            preset_id=preset,
+            width=width,
+            height=height,
+            aspect_ratio=PRESET_TO_ASPECT_RATIO[preset],
+        ),
+        logo_mode=request.logo_mode.value,
+        brand_has_logo=bool(checked.brand.get("logo_path")),
+    )
+
+    api_key = read_secret(checked.active_key["vault_secret_id"])
+    if not api_key:
+        raise ProviderError("INVALID_KEY", ERROR_USER_MESSAGES["INVALID_KEY"])
+    return prompt, api_key
+
+
+async def _ask_provider(
+    request: GenerateRequest, generation_id: UUID, prompt: str, api_key: str
+) -> ProviderResult:
+    """Get the image from the Provider, or raise a ProviderError."""
+    preset = request.platform_preset.value
+    width, height, _label = PLATFORM_PRESETS[preset]
+    model = MODEL_FOR_PROVIDER[request.provider.value]
+    try:
+        if request.provider is ProviderEnum.openai:
+            return await asyncio.wait_for(
+                openai_generate(
+                    api_key=api_key,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    model=model,
+                ),
+                timeout=120.0,
+            )
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                gemini_generate,
+                api_key=api_key,
+                prompt=prompt,
+                aspect_ratio=PRESET_TO_ASPECT_RATIO[preset],
+                model=model,
+            ),
+            timeout=120.0,
+        )
+    except asyncio.TimeoutError as exc:
+        raise ProviderError(
+            "TIMEOUT",
+            "The request took too long to complete. Please try again.",
+        ) from exc
+    except ProviderError:
+        raise
+    except Exception as exc:
+        code, user_msg = classify_provider_error(exc)
+        # Providers can echo the key in error text, so redact it before logging.
+        logger.warning(
+            "provider error code=%s provider=%s model=%s generation_id=%s: %s: %s",
+            code, request.provider.value, model, generation_id,
+            type(exc).__name__, str(exc).replace(api_key, "<redacted>")[:1000],
+        )
+        raise ProviderError(code, user_msg) from exc
+
+
+def _store_result(
+    checked: CheckedGeneration, generation_id: UUID, result: ProviderResult
+) -> dict:
+    """Finish the image, store it, and return the succeeded Generation's row."""
+    request = checked.request
+    client = get_service_client()
+    bucket = client.storage.from_(settings.STORAGE_BUCKET)
+    width, height, _label = PLATFORM_PRESETS[request.platform_preset.value]
+
+    image_bytes = resize_to_preset(result.image_bytes, width, height)
+    if _needs_stamp(request.logo_mode):
+        image_bytes = apply_watermark(
+            image_bytes, bucket.download(checked.brand["logo_path"])
+        )
+
+    image_path = generation_image_path(checked.brand["id"], generation_id)
+    bucket.upload(
+        image_path,
+        image_bytes,
+        {"content-type": "image/png", "upsert": "false"},
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    row = _update_unfinished(
+        generation_id,
+        {
+            "status": "succeeded",
+            "image_path": image_path,
+            "provider_request_id": result.request_id,
+            "completed_at": now_iso,
+        },
+    )
+
+    try:
+        client.table("provider_keys").update({"last_used_at": now_iso}).eq(
+            "id", checked.active_key["id"]
+        ).execute()
+    except Exception:
+        logger.warning(
+            "Failed to update last_used_at for key %s (non-critical)",
+            checked.active_key["id"],
+        )
+
+    if row is None:
+        _discard_unused_image(generation_id, image_path)
+        raise _ended_early(generation_id)
+    return row
 
 
 def fail_lost_generations(user_id: str) -> None:
@@ -341,7 +473,7 @@ def list_generations(
     query = (
         get_service_client()
         .table("generations")
-        .select("*")
+        .select(_ROW_WITH_AGENT)
         .eq("brand_id", str(brand_id))
         .in_("status", ["succeeded", "failed"])
     )
@@ -357,7 +489,10 @@ def list_generations(
     )
 
     return GenerationHistoryPage(
-        items=[GenerationHistoryItem(**_list_item_fields(row)) for row in rows],
+        items=[
+            GenerationHistoryItem(**_list_item_fields(row), **_source_fields(row))
+            for row in rows
+        ],
         next_cursor=next_cursor,
         page_size=HISTORY_PAGE_SIZE,
     )
@@ -389,7 +524,7 @@ def get_generation(
     """Return the Generation, finished or not."""
     brand = get_owned_brand(brand_id, user_id)
     fail_lost_generations(user_id)
-    return _build_response(find_generation(brand_id, generation_id), brand["name"])
+    return build_response(find_generation(brand_id, generation_id), brand["name"])
 
 
 def load_preview(brand_id: UUID, generation_id: UUID) -> bytes | None:
@@ -439,7 +574,7 @@ def find_generation(brand_id: UUID, generation_id: UUID) -> dict:
     result = (
         get_service_client()
         .table("generations")
-        .select("*")
+        .select(_ROW_WITH_AGENT)
         .eq("id", str(generation_id))
         .eq("brand_id", str(brand_id))
         .maybe_single()
@@ -605,7 +740,7 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
     )
 
 
-def _build_response(row: dict, brand_name: str) -> GenerationResponse:
+def build_response(row: dict, brand_name: str) -> GenerationResponse:
     image_url = _build_public_image_url(row.get("image_path"))
     return GenerationResponse(
         id=row["id"],
@@ -690,6 +825,15 @@ def _list_item_fields(row: dict) -> dict:
     }
 
 
+def _source_fields(row: dict) -> dict:
+    """Where the Generation was requested. Needs a row read with its Agent Connection."""
+    connection = row["agent_connections"]
+    return {
+        "source": row["source"],
+        "agent_name": connection["name"] if connection else None,
+    }
+
+
 def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
     image_url = _build_public_image_url(row.get("image_path"))
     return GenerationDetailResponse(
@@ -709,4 +853,5 @@ def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailRespon
         error_message=row.get("error_message"),
         created_at=row["created_at"],
         completed_at=row.get("completed_at"),
+        **_source_fields(row),
     )

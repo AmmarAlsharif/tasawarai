@@ -49,6 +49,10 @@ class FakeSupabase:
             "created_at": now,
             "updated_at": now,
             "completed_at": None,
+            "source": "web",
+            "agent_connection_id": None,
+            "agent_user_id": None,
+            "agent_request_id": None,
         },
         "agent_connections": lambda now: {
             "id": str(uuid4()),
@@ -65,6 +69,7 @@ class FakeSupabase:
         self.storage = FakeStorage()
         self.before_delete = lambda: None
         self.before_kit_write = lambda: None
+        self.before_agent_start = lambda: None
         self._now = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     def table(self, name):
@@ -75,10 +80,44 @@ class FakeSupabase:
             "read_vault_secret": lambda: self.secrets.get(params["secret_id"]),
             "delete_vault_secret": lambda: self.secrets.pop(params["secret_id"], None),
             "fail_lost_generations": lambda: self._fail_lost(params["p_user_id"]),
+            "start_agent_generation": lambda: self._start_agent_generation(
+                params["p_request"]
+            ),
         }.get(function)
         if run is None:
             raise NotImplementedError(function)
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=run()))
+
+    def _start_agent_generation(self, request):
+        """Mirrors migration 00020, which test_database.py runs for real."""
+        self.before_agent_start()
+        connection = next(
+            (
+                row
+                for row in self.rows["agent_connections"]
+                if row["id"] == request["agent_connection_id"]
+                and row["user_id"] == request["agent_user_id"]
+            ),
+            None,
+        )
+        if connection is None or connection["disconnected_at"] is not None:
+            return {"outcome": "disconnected"}
+        if not any(
+            brand["id"] == request["brand_id"]
+            and brand["owner_user_id"] == request["agent_user_id"]
+            for brand in self.rows["brands"]
+        ):
+            return {"outcome": "brand_not_found"}
+        for row in self.rows["generations"]:
+            if (row["agent_user_id"], row["agent_request_id"]) == (
+                request["agent_user_id"],
+                request["agent_request_id"],
+            ):
+                return {"outcome": "existing", "generation": dict(row)}
+        if not connection["can_generate"]:
+            return {"outcome": "no_spending_permission"}
+        row = self.insert_row("generations", {**request, "source": "agent"})
+        return {"outcome": "created", "generation": dict(row)}
 
     def _fail_lost(self, user_id):
         """Mirrors migration 00018, which test_database.py runs for real."""
@@ -202,11 +241,23 @@ class _FakeQuery:
             rows = rows[: self._limit]
             if columns == "*":
                 return [dict(row) for row in rows]
+            if columns == "*, agent_connections(name)":
+                return [
+                    {**row, "agent_connections": self._agent_name_of(row)}
+                    for row in rows
+                ]
             names = [c.strip() for c in columns.split(",")]
             return [{name: row[name] for name in names} for row in rows]
 
         self._run = run
         return self
+
+    def _agent_name_of(self, generation):
+        """What PostgREST embeds through generations.agent_connection_id."""
+        for row in self._db.rows["agent_connections"]:
+            if row["id"] == generation["agent_connection_id"]:
+                return {"name": row["name"]}
+        return None
 
     def insert(self, values):
         self._run = lambda: [dict(self._db.insert_row(self._table, values))]

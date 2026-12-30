@@ -1,8 +1,8 @@
 from datetime import datetime
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field
 
 
 class ProviderEnum(str, Enum):
@@ -24,6 +24,11 @@ class GenerationStatusEnum(str, Enum):
     failed = "failed"
 
 
+class GenerationSourceEnum(str, Enum):
+    web = "web"
+    agent = "agent"
+
+
 class PlatformPresetEnum(str, Enum):
     instagram_post = "instagram_post"
     instagram_story = "instagram_story"
@@ -40,21 +45,23 @@ class PlatformPresetEnum(str, Enum):
     youtube_banner = "youtube_banner"
 
 
+def _strip_prompt(v: str) -> str:
+    v = v.strip()
+    if len(v) < 3:
+        raise ValueError("Prompt must be at least 3 characters after trimming")
+    return v
+
+
+GenerationPrompt = Annotated[
+    str, Field(min_length=3, max_length=4000), AfterValidator(_strip_prompt)
+]
+
+
 class GenerateRequest(BaseModel):
-    prompt: str = Field(..., min_length=3, max_length=4000)
+    prompt: GenerationPrompt
     provider: ProviderEnum
     platform_preset: PlatformPresetEnum
     logo_mode: LogoModeEnum = LogoModeEnum.none
-
-    @field_validator("prompt")
-    @classmethod
-    def strip_prompt(cls, v: str) -> str:
-        v = v.strip()
-        if len(v) < 3:
-            raise ValueError("Prompt must be at least 3 characters after trimming")
-        if len(v) > 4000:
-            raise ValueError("Prompt must be at most 4000 characters after trimming")
-        return v
 
 
 class GenerationResponse(BaseModel):
@@ -80,7 +87,9 @@ class GenerationHistoryStatusEnum(str, Enum):
     failed = "failed"
 
 
-class GenerationHistoryItem(BaseModel):
+class GenerationListItem(BaseModel):
+    """A Generation in a list, finished or not."""
+
     id: str
     prompt_excerpt: str
     provider: ProviderEnum
@@ -89,17 +98,20 @@ class GenerationHistoryItem(BaseModel):
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     image_url: str | None
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
 
 
-class GenerationListItem(GenerationHistoryItem):
-    """Like an item in History, but the Generation may be unfinished."""
+class GenerationHistoryItem(GenerationListItem):
+    """Like any list item, but finished, and showing where it was requested."""
 
-    status: GenerationStatusEnum
+    status: GenerationHistoryStatusEnum
+    source: GenerationSourceEnum
+    # What the Agent calls itself, or None for web and when no longer known.
+    agent_name: str | None
 
 
 class GenerationHistoryPage(BaseModel):
@@ -125,3 +137,6 @@ class GenerationDetailResponse(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+    source: GenerationSourceEnum
+    # What the Agent calls itself, or None for web and when no longer known.
+    agent_name: str | None

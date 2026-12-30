@@ -3,9 +3,14 @@
 Applies every migration to an empty database. Never touches a Supabase project.
 """
 
+import json
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -157,10 +162,12 @@ def test_only_the_users_lost_generations_are_marked_failed(postgres):
 
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
-def test_only_the_backend_may_mark_generations_failed(postgres, role):
+@pytest.mark.parametrize(
+    "function", ["fail_lost_generations(uuid)", "start_agent_generation(jsonb)"]
+)
+def test_only_the_backend_may_run_the_generation_functions(postgres, role, function):
     [[allowed]] = postgres.run(
-        f"SELECT has_function_privilege('{role}', "
-        "'fail_lost_generations(uuid)', 'EXECUTE')"
+        f"SELECT has_function_privilege('{role}', '{function}', 'EXECUTE')"
     )
     assert allowed == "f"
 
@@ -169,3 +176,210 @@ def test_every_platform_preset_the_app_offers_can_be_stored(postgres):
     [[stored]] = postgres.run("SELECT enum_range(NULL::platform_preset_t)")
 
     assert set(PLATFORM_PRESETS) - set(stored.strip("{}").split(",")) == set()
+
+
+# --- Starting a Generation for an Agent ---
+
+
+@pytest.fixture
+def agents(postgres):
+    """An Agent Connection with Spending Permission for each of Alice and Bob."""
+    postgres.run(
+        f"""
+        INSERT INTO agent_connections (id, user_id, client_id, name, can_generate)
+        VALUES ('{ALICE}', '{ALICE}', 'claude', 'Claude Code', true),
+               ('{BOB}', '{BOB}', 'claude', 'Claude Code', true);
+        """
+    )
+
+
+def _start_generation(postgres, user_id=ALICE, **overrides):
+    """Call the function in its own session, as the backend's role."""
+    request = {
+        "id": str(uuid4()),
+        "brand_id": user_id,
+        "prompt": "A cup of coffee",
+        "provider": "openai",
+        "model": "gpt-image-2",
+        "platform_preset": "instagram_reel_cover",
+        "width": 1080,
+        "height": 1920,
+        "logo_mode": "none",
+        "agent_user_id": user_id,
+        "agent_connection_id": user_id,
+        "agent_request_id": "coffee-1",
+        **overrides,
+    }
+    return _run_start_function(postgres, request)
+
+
+def _run_start_function(postgres, request):
+    [[result]] = postgres.run(
+        "SET ROLE service_role; "
+        f"SELECT start_agent_generation($request${json.dumps(request)}$request$::jsonb);"
+    )
+    return json.loads(result)
+
+
+def _count_generations(postgres):
+    [[count]] = postgres.run("SELECT count(*) FROM generations")
+    return int(count)
+
+
+def test_a_started_generation_records_where_it_came_from(postgres, agents):
+    _add_generation(postgres, "from the web app", "pending", "1 minute")
+
+    started = _start_generation(postgres)
+
+    assert started["outcome"] == "created"
+    assert started["generation"]["status"] == "pending"
+    assert postgres.run(
+        "SELECT source, agent_user_id, agent_connection_id, agent_request_id "
+        "FROM generations ORDER BY created_at"
+    ) == [["web", "", "", ""], ["agent", ALICE, ALICE, "coffee-1"]]
+
+
+def test_simultaneous_requests_with_one_identifier_create_one_generation(
+    postgres, agents
+):
+    with ThreadPoolExecutor(20) as pool:
+        results = list(pool.map(lambda _: _start_generation(postgres), range(20)))
+
+    outcomes = [result["outcome"] for result in results]
+    assert sorted(outcomes) == ["created"] + ["existing"] * 19
+    assert len({result["generation"]["id"] for result in results}) == 1
+    assert _count_generations(postgres) == 1
+
+
+def test_different_identifiers_and_users_do_not_collide(postgres, agents):
+    started = [
+        _start_generation(postgres),
+        _start_generation(postgres, agent_request_id="coffee-2"),
+        _start_generation(postgres, user_id=BOB),
+    ]
+
+    assert [result["outcome"] for result in started] == ["created"] * 3
+
+
+@pytest.mark.parametrize(
+    ("change", "outcome"),
+    [
+        ("can_generate = false", "no_spending_permission"),
+        ("can_generate = false, disconnected_at = now()", "disconnected"),
+    ],
+)
+def test_a_change_being_saved_at_the_same_moment_is_respected(
+    postgres, agents, change, outcome
+):
+    """The request arrives while the User's change isn't committed yet."""
+    with ThreadPoolExecutor(1) as pool:
+        saving = pool.submit(
+            postgres.run,
+            f"BEGIN; UPDATE agent_connections SET {change} WHERE id = '{ALICE}'; "
+            "SELECT pg_sleep(2); COMMIT;",
+        )
+        _wait_until_sleeping(postgres)
+        result = _start_generation(postgres)
+        saving.result()
+
+    assert result == {"outcome": outcome}
+    assert _count_generations(postgres) == 0
+
+
+def _wait_until_sleeping(postgres):
+    deadline = time.monotonic() + 10
+    while postgres.run(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'"
+    ) == [["0"]]:
+        assert time.monotonic() < deadline
+
+
+def test_a_repeat_is_found_even_without_spending_permission(postgres, agents):
+    started = _start_generation(postgres)
+    postgres.run("UPDATE agent_connections SET can_generate = false")
+
+    repeated = _start_generation(postgres)
+
+    assert repeated == {"outcome": "existing", "generation": started["generation"]}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "outcome"),
+    [
+        ({"brand_id": BOB}, "brand_not_found"),
+        ({"agent_connection_id": BOB}, "disconnected"),
+    ],
+    ids=["brand", "connection"],
+)
+def test_what_belongs_to_another_user_cannot_be_used(
+    postgres, agents, overrides, outcome
+):
+    assert _start_generation(postgres, **overrides) == {"outcome": outcome}
+    assert _count_generations(postgres) == 0
+
+
+def test_simultaneous_repeats_ask_the_provider_once(
+    postgres, monkeypatch, supabase, providers, sign_in, connect_agent
+):
+    """The whole tool, with only its atomic step run on Postgres."""
+    alice = sign_in("alice")
+    brand = alice.post("/brands", json={"name": "Acme"}).json()
+    supabase.secrets["secret-id"] = "openai-secret-key"
+    supabase.insert_row(
+        "provider_keys",
+        {"brand_id": brand["id"], "provider": "openai", "vault_secret_id": "secret-id"},
+    )
+    agent = connect_agent("alice")
+    agent.call("list_brands")
+    [connection] = supabase.rows["agent_connections"]
+    connection["can_generate"] = True
+    user_id = connection["user_id"]
+    postgres.run(
+        f"""
+        INSERT INTO profiles (user_id, clerk_user_id) VALUES ('{user_id}', 'user_1');
+        INSERT INTO brands (id, owner_user_id, name)
+          VALUES ('{brand["id"]}', '{user_id}', 'Acme');
+        INSERT INTO agent_connections (id, user_id, client_id, name, can_generate)
+          VALUES ('{connection["id"]}', '{user_id}', 'claude', 'Claude Code', true);
+        """
+    )
+
+    requests = 8
+    all_arrived = threading.Barrier(requests, timeout=30)
+    run_on_fake = supabase.rpc
+
+    def run_start_on_postgres(function, params):
+        if function != "start_agent_generation":
+            return run_on_fake(function, params)
+        all_arrived.wait()
+        result = _run_start_function(postgres, params["p_request"])
+        if result["outcome"] == "created":
+            supabase.rows["generations"].append(dict(result["generation"]))
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=result))
+
+    monkeypatch.setattr(supabase, "rpc", run_start_on_postgres)
+
+    def generate(_):
+        return agent.call(
+            "generate_image",
+            brand_id=brand["id"],
+            prompt="A cup of coffee",
+            provider="openai",
+            platform_preset="instagram_post",
+            request_id="coffee-1",
+        )
+
+    with ThreadPoolExecutor(requests) as pool:
+        [generation_id] = {started["id"] for started in pool.map(generate, range(requests))}
+
+    deadline = time.monotonic() + 10
+    while (
+        agent.call("get_generation", brand_id=brand["id"], generation_id=generation_id)[
+            "status"
+        ]
+        != "succeeded"
+    ):
+        assert time.monotonic() < deadline, "The Generation never succeeded"
+        time.sleep(0.01)
+    assert _count_generations(postgres) == 1
+    assert len(providers.requests) == 1
