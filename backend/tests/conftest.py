@@ -20,6 +20,7 @@ from app.config import settings  # noqa: E402
 from app.core import auth as auth_module  # noqa: E402
 from app.core import supabase as supabase_module  # noqa: E402
 from app.main import app  # noqa: E402
+from tests.fake_providers import FakeProviders  # noqa: E402
 from tests.fakes import FakeSupabase  # noqa: E402
 
 
@@ -70,3 +71,11 @@ def sign_in(monkeypatch, supabase, clerk_private_key):
         return TestClient(app, headers={"Authorization": f"Bearer {token}"})
 
     return _sign_in
+
+
+@pytest.fixture
+def providers(monkeypatch):
+    """OpenAI and Gemini, faked so that no test makes a paid call."""
+    fake = FakeProviders()
+    fake.install(monkeypatch)
+    return fake

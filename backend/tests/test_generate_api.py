@@ -1,0 +1,404 @@
+"""What the web API does when asked for an image, observed over HTTP."""
+
+import asyncio
+import io
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+import pytest
+from PIL import Image
+
+from app.config import settings
+
+PUBLIC_URL = f"{settings.SUPABASE_URL}/storage/v1/object/public/brand-assets/"
+COMPLETE_KIT = {
+    "tagline": "Wake up well",
+    "tone": "friendly",
+    "audience": "Busy parents",
+    "colors": ["#FF0000", "#00AA11"],
+    "avoid_words": "cheap",
+}
+KIT_IN_PROMPT = (
+    "=== BRAND IDENTITY ===\n"
+    "Brand: Acme\n"
+    'Tagline: "Wake up well"\n'
+    "Visual style: Warm, welcoming, and inclusive. "
+    "Soft edges, open compositions, and accessible imagery.\n"
+    "Target audience: Busy parents — design should resonate with this demographic.\n"
+    "Brand colors: #FF0000, #00AA11 — incorporate these as the dominant palette.\n"
+    "AVOID the following in all visual and textual elements: cheap"
+)
+LOGO_REQUIRED = (
+    400,
+    "LOGO_REQUIRED",
+    "This logo mode requires an uploaded brand logo. "
+    "Please upload a logo on the Settings page.",
+)
+TIMEOUT = (502, "TIMEOUT", "The request took too long to complete. Please try again.")
+
+both_providers = pytest.mark.parametrize("provider", ["openai", "gemini"])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_provider_calls(providers):
+    pass
+
+
+@pytest.fixture
+def alice(sign_in):
+    return sign_in("alice")
+
+
+@pytest.fixture
+def brand(alice, supabase):
+    """Alice's Brand, with an active Provider Key for each Provider."""
+    brand = alice.post("/brands", json={"name": "Acme"}).json()
+    for provider in ("openai", "gemini"):
+        _add_key(supabase, brand, provider)
+    return brand
+
+
+@pytest.fixture
+def logo(alice, brand):
+    red_square = io.BytesIO()
+    Image.new("RGB", (100, 100), "red").save(red_square, format="PNG")
+    response = alice.post(
+        f"/brands/{brand['id']}/logo",
+        files={"file": ("logo.png", red_square.getvalue(), "image/png")},
+    )
+    assert response.status_code == 200
+
+
+def _add_key(supabase, brand, provider, **overrides):
+    supabase.secrets[f"{provider}-secret-id"] = f"{provider}-key"
+    return supabase.insert_row(
+        "provider_keys",
+        {
+            "brand_id": brand["id"],
+            "provider": provider,
+            "vault_secret_id": f"{provider}-secret-id",
+            **overrides,
+        },
+    )
+
+
+def _generate(user, brand, **overrides):
+    body = {
+        "prompt": "A cup of coffee",
+        "provider": "openai",
+        "platform_preset": "instagram_post",
+        **overrides,
+    }
+    return user.post(f"/brands/{brand['id']}/generate", json=body)
+
+
+def _history(user, brand):
+    response = user.get(f"/brands/{brand['id']}/generations")
+    assert response.status_code == 200
+    return response.json()["items"]
+
+
+def _stored_image(supabase, image_url):
+    content = supabase.storage.files[image_url.removeprefix(PUBLIC_URL)]
+    return Image.open(io.BytesIO(content))
+
+
+def _has_logo_stamp(supabase, image_url):
+    """Whether the bottom-right corner, white from the Provider, shows the red logo."""
+    image = _stored_image(supabase, image_url).convert("RGB")
+    red, green, blue = image.getpixel((image.width - 60, image.height - 60))
+    return red > 200 and green < 150 and blue < 150
+
+
+def _assert_error(response, status, code, message):
+    assert response.status_code == status
+    error = response.json()["error"]
+    assert (error["code"], error["message"]) == (code, message)
+    UUID(error["request_id"])
+
+
+def _assert_failed_in_history(user, brand, code, message):
+    [item] = _history(user, brand)
+    detail = user.get(f"/brands/{brand['id']}/generations/{item['id']}").json()
+    assert detail["status"] == "failed"
+    assert (detail["error_code"], detail["error_message"]) == (code, message)
+    assert detail["image_url"] is None
+    assert detail["download_filename"] is None
+    assert detail["completed_at"] is not None
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "request_id"),
+    [
+        ("openai", "gpt-image-2", "req_openai_1"),
+        ("gemini", "gemini-3-pro-image", "resp_gemini_1"),
+    ],
+)
+def test_successful_generation(
+    alice, brand, supabase, providers, provider, model, request_id
+):
+    response = _generate(
+        alice, brand, provider=provider, platform_preset="instagram_story"
+    )
+
+    assert response.status_code == 200
+    generation = response.json()
+    completed_at = datetime.fromisoformat(generation["completed_at"])
+    assert abs(datetime.now(timezone.utc) - completed_at) < timedelta(minutes=1)
+    assert generation == {
+        "id": generation["id"],
+        "prompt": "A cup of coffee",
+        "provider": provider,
+        "model": model,
+        "platform_preset": "instagram_story",
+        "width": 1080,
+        "height": 1920,
+        "logo_mode": "none",
+        "status": "succeeded",
+        "image_url": (
+            f"{PUBLIC_URL}brands/{brand['id']}/generations/{generation['id']}.png"
+        ),
+        "download_filename": f"acme-instagram_story-{completed_at:%Y%m%d-%H%M%S}.png",
+        "error_code": None,
+        "error_message": None,
+        "created_at": generation["created_at"],
+        "completed_at": generation["completed_at"],
+    }
+
+    image = _stored_image(supabase, generation["image_url"])
+    assert (image.format, image.size) == ("PNG", (1080, 1920))
+
+    [request] = providers.requests
+    assert (request.provider, request.api_key) == (provider, f"{provider}-key")
+
+    [item] = _history(alice, brand)
+    assert (item["id"], item["status"]) == (generation["id"], "succeeded")
+    detail = alice.get(f"/brands/{brand['id']}/generations/{generation['id']}").json()
+    assert detail == {**generation, "provider_request_id": request_id}
+
+
+def test_openai_is_asked_for_the_nearest_size_it_supports(alice, brand, providers):
+    _generate(alice, brand, platform_preset="instagram_story")
+
+    [request] = providers.requests
+    assert request.body["model"] == "gpt-image-2"
+    assert request.body["size"] == "1024x1536"
+    assert request.body["n"] == 1
+
+
+def test_gemini_is_asked_for_the_aspect_ratio(alice, brand, providers):
+    _generate(alice, brand, provider="gemini", platform_preset="instagram_story")
+
+    [request] = providers.requests
+    image_config = request.body["generationConfig"]["imageConfig"]
+    assert image_config["aspectRatio"] == "9:16"
+
+
+def test_generating_records_when_the_key_was_used(alice, brand, supabase):
+    _generate(alice, brand, provider="gemini")
+
+    last_used = {k["provider"]: k["last_used_at"] for k in supabase.rows["provider_keys"]}
+    assert last_used["gemini"] is not None
+    assert last_used["openai"] is None
+
+
+@pytest.mark.usefixtures("logo")
+@pytest.mark.parametrize(
+    ("logo_mode", "requested_in_prompt", "stamped"),
+    [
+        ("none", False, False),
+        ("prompt", True, False),
+        ("watermark", False, True),
+        ("both", True, True),
+    ],
+)
+def test_logo_modes(
+    alice, brand, supabase, providers, logo_mode, requested_in_prompt, stamped
+):
+    response = _generate(alice, brand, logo_mode=logo_mode)
+
+    assert response.status_code == 200
+    assert response.json()["logo_mode"] == logo_mode
+    [request] = providers.requests
+    assert ("=== LOGO ===" in request.prompt) == requested_in_prompt
+    assert _has_logo_stamp(supabase, response.json()["image_url"]) == stamped
+
+
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+def test_stamping_a_missing_logo_is_refused(alice, brand, providers, logo_mode):
+    response = _generate(alice, brand, logo_mode=logo_mode)
+
+    _assert_error(response, *LOGO_REQUIRED)
+    assert providers.requests == []
+    assert _history(alice, brand) == []
+
+
+def test_requesting_a_missing_logo_in_the_prompt_is_ignored(alice, brand, providers):
+    response = _generate(alice, brand, logo_mode="prompt")
+
+    assert response.status_code == 200
+    [request] = providers.requests
+    assert "=== LOGO ===" not in request.prompt
+
+
+@both_providers
+def test_no_active_key_is_refused(alice, supabase, providers, provider):
+    brand = alice.post("/brands", json={"name": "Acme"}).json()
+    other_provider = "gemini" if provider == "openai" else "openai"
+    _add_key(supabase, brand, provider, is_active=False)
+    _add_key(supabase, brand, other_provider)
+
+    response = _generate(alice, brand, provider=provider)
+
+    _assert_error(
+        response,
+        400,
+        "NO_ACTIVE_KEY",
+        f"No active {provider} key for this brand. "
+        "Add or activate a key on the Keys page.",
+    )
+    assert providers.requests == []
+    assert supabase.rows["generations"] == []
+
+
+def test_missing_logo_is_reported_before_missing_key(alice):
+    brand = alice.post("/brands", json={"name": "Acme"}).json()
+
+    _assert_error(_generate(alice, brand, logo_mode="both"), *LOGO_REQUIRED)
+
+
+def test_key_missing_from_the_vault_fails_the_generation(
+    alice, brand, supabase, providers
+):
+    supabase.secrets.clear()
+
+    response = _generate(alice, brand)
+
+    message = "Your provider key was rejected. Please check your keys."
+    _assert_error(response, 502, "INVALID_KEY", message)
+    assert providers.requests == []
+    _assert_failed_in_history(alice, brand, "INVALID_KEY", message)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"prompt": "  hi  "},
+        {"prompt": "x" * 4001},
+        {"provider": "midjourney"},
+        {"platform_preset": "billboard"},
+        {"logo_mode": "hologram"},
+    ],
+    ids=["short prompt", "long prompt", "provider", "preset", "logo mode"],
+)
+def test_invalid_request_is_refused(alice, brand, supabase, providers, overrides):
+    response = _generate(alice, brand, **overrides)
+
+    _assert_error(response, 400, "VALIDATION_ERROR", "Invalid request payload")
+    assert providers.requests == []
+    assert supabase.rows["generations"] == []
+
+
+@both_providers
+def test_complete_brand_kit_is_applied(alice, brand, providers, provider):
+    alice.put(f"/brands/{brand['id']}/kit", json={"answers": COMPLETE_KIT})
+
+    _generate(alice, brand, provider=provider)
+
+    [request] = providers.requests
+    assert KIT_IN_PROMPT in request.prompt
+    assert request.prompt.endswith("=== IMAGE REQUEST ===\nA cup of coffee")
+
+
+def test_incomplete_brand_kit_is_not_applied(alice, brand, providers):
+    incomplete = {**COMPLETE_KIT, "audience": None}
+    alice.put(f"/brands/{brand['id']}/kit", json={"answers": incomplete})
+
+    response = _generate(alice, brand)
+
+    assert response.status_code == 200
+    [request] = providers.requests
+    assert "=== BRAND IDENTITY ===" not in request.prompt
+    assert "Wake up well" not in request.prompt
+
+
+@both_providers
+def test_provider_error_fails_the_generation(alice, brand, supabase, providers, provider):
+    providers.fail_with(429, {"error": {"code": 429, "message": "Slow down"}})
+
+    response = _generate(alice, brand, provider=provider)
+
+    message = (
+        "The provider is currently rate-limiting your account. "
+        "Please try again in a moment."
+    )
+    _assert_error(response, 502, "RATE_LIMITED", message)
+    _assert_failed_in_history(alice, brand, "RATE_LIMITED", message)
+    assert supabase.storage.files == {}
+
+
+@both_providers
+def test_provider_returning_no_image_fails_the_generation(
+    alice, brand, providers, provider
+):
+    providers.return_no_image()
+
+    response = _generate(alice, brand, provider=provider)
+
+    message = "The provider returned no image. Please try again."
+    _assert_error(response, 502, "EMPTY_RESPONSE", message)
+    _assert_failed_in_history(alice, brand, "EMPTY_RESPONSE", message)
+
+
+@both_providers
+def test_unreachable_provider_fails_the_generation(alice, brand, providers, provider):
+    providers.fail_to_connect()
+
+    response = _generate(alice, brand, provider=provider)
+
+    message = "Could not reach the provider. Please check your connection and try again."
+    _assert_error(response, 502, "NETWORK", message)
+    _assert_failed_in_history(alice, brand, "NETWORK", message)
+
+
+@both_providers
+def test_silent_provider_times_out(alice, brand, providers, provider):
+    providers.stop_sending()
+
+    response = _generate(alice, brand, provider=provider)
+
+    _assert_error(response, *TIMEOUT)
+    _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
+
+
+@both_providers
+def test_slow_provider_is_given_up_on_after_two_minutes(
+    alice, brand, providers, monkeypatch, provider
+):
+    real_wait_for = asyncio.wait_for
+    timeouts = []
+
+    def wait_for_a_moment(awaitable, timeout):
+        timeouts.append(timeout)
+        return real_wait_for(awaitable, 0.05)
+
+    monkeypatch.setattr(asyncio, "wait_for", wait_for_a_moment)
+    providers.take(seconds=0.5)
+
+    response = _generate(alice, brand, provider=provider)
+
+    assert timeouts == [120]
+    _assert_error(response, *TIMEOUT)
+    _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
+
+
+@pytest.mark.usefixtures("logo")
+def test_failure_on_our_side_hides_the_details(alice, brand, supabase):
+    supabase.storage.files.clear()
+
+    response = _generate(alice, brand, logo_mode="watermark")
+
+    _assert_error(
+        response, 500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+    )
+    _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")

@@ -10,12 +10,24 @@ from app.routers import admin, brands, generations, health, keys, kit, me
 from app.services.errors import (
     BrandNotFoundError,
     DuplicateBrandNameError,
+    GenerationCrashedError,
+    GenerationNotFoundError,
+    InvalidHistoryQueryError,
+    LogoRequiredError,
+    NoActiveKeyError,
+    ProviderFailedError,
     ServiceError,
 )
 
 _SERVICE_ERROR_STATUS: dict[type[ServiceError], int] = {
     BrandNotFoundError: 404,
     DuplicateBrandNameError: 409,
+    GenerationCrashedError: 500,
+    GenerationNotFoundError: 404,
+    InvalidHistoryQueryError: 400,
+    LogoRequiredError: 400,
+    NoActiveKeyError: 400,
+    ProviderFailedError: 502,
 }
 
 
