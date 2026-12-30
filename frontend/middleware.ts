@@ -10,6 +10,10 @@ const isPublic = createRouteMatcher([
   '/signup(.*)',
   '/auth/(.*)',
   '/api/(.*)',
+  // Agents look for sign-in documents under several names. The ones we don't have must
+  // be a plain 404, not a redirect to the login page.
+  '/.well-known/oauth-(.*)',
+  '/.well-known/openid-(.*)',
 ])
 const isAuthPage = createRouteMatcher(['/login(.*)', '/signup(.*)'])
 
@@ -20,9 +24,10 @@ export default clerkMiddleware(async (auth, req) => {
 })
 
 // Agents sign in with their own tokens, which FastAPI checks. Clerk must not even see
-// these paths: it could answer with a redirect, which an Agent can't follow.
+// these paths: it could answer with a redirect, which an Agent can't follow. Skip only
+// what next.config.mjs passes to FastAPI: /mcp/keys, say, is a brand page.
 export const config = {
   matcher: [
-    '/((?!mcp(?:/|$)|\\.well-known/|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!mcp$|\\.well-known/oauth-protected-resource(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }
