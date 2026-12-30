@@ -35,6 +35,7 @@ from app.services.errors import (
     LogoRequiredError,
     NoActiveKeyError,
     ProviderFailedError,
+    ServiceError,
 )
 from app.services.postprocess import resize_to_preset
 from app.services.presets import (
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 HISTORY_PAGE_SIZE = 24
 
 PROMPT_EXCERPT_LENGTH = 120
+
+UNFINISHED_STATUSES = ["pending", "processing"]
 
 _VALID_HISTORY_STATUSES = {s.value for s in GenerationHistoryStatusEnum}
 _VALID_HISTORY_PROVIDERS = {p.value for p in ProviderEnum}
@@ -112,7 +115,9 @@ async def run_generation(
     """Make the image and store the outcome.
 
     A failure is stored on the Generation, then raised as ProviderFailedError or
-    GenerationCrashedError.
+    GenerationCrashedError. If the Generation was marked failed or deleted
+    meanwhile, the outcome is dropped, and that failure or a
+    GenerationNotFoundError is raised.
     """
     request = checked.request
     brand = checked.brand
@@ -128,10 +133,12 @@ async def run_generation(
         request.platform_preset.value, request.logo_mode.value,
     )
 
+    image_path = generation_image_path(brand_id, generation_id)
+    upload_started = False
     try:
-        client.table("generations").update({"status": "processing"}).eq(
-            "id", str(generation_id)
-        ).execute()
+        # Checked before the Provider is called, so that nobody pays for nothing.
+        if _update_unfinished(generation_id, {"status": "processing"}) is None:
+            raise _ended_early(generation_id)
 
         full_prompt = compose_full_prompt(
             user_prompt=request.prompt,
@@ -198,7 +205,7 @@ async def run_generation(
             )
             image_bytes = apply_watermark(image_bytes, logo_bytes)
 
-        image_path = f"brands/{brand_id}/generations/{generation_id}.png"
+        upload_started = True
         client.storage.from_(settings.STORAGE_BUCKET).upload(
             image_path,
             image_bytes,
@@ -206,18 +213,14 @@ async def run_generation(
         )
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        updated = (
-            client.table("generations")
-            .update(
-                {
-                    "status": "succeeded",
-                    "image_path": image_path,
-                    "provider_request_id": result.request_id,
-                    "completed_at": now_iso,
-                }
-            )
-            .eq("id", str(generation_id))
-            .execute()
+        row = _update_unfinished(
+            generation_id,
+            {
+                "status": "succeeded",
+                "image_path": image_path,
+                "provider_request_id": result.request_id,
+                "completed_at": now_iso,
+            },
         )
 
         try:
@@ -230,49 +233,21 @@ async def run_generation(
                 checked.active_key["id"],
             )
 
-        row = updated.data[0] if updated.data else None
         if row is None:
-            try:
-                row = (
-                    client.table("generations")
-                    .select("*")
-                    .eq("id", str(generation_id))
-                    .single()
-                    .execute()
-                    .data
-                )
-            except Exception:
-                logger.warning(
-                    "Failed to re-fetch generation %s after success update",
-                    generation_id,
-                )
-        if row is None:
-            logger.error(
-                "No row data for succeeded generation %s brand_id=%s; constructing minimal row",
-                generation_id, brand_id,
-            )
-            row = {
-                "id": str(generation_id),
-                "prompt": request.prompt,
-                "provider": request.provider.value,
-                "model": model,
-                "platform_preset": request.platform_preset.value,
-                "width": width,
-                "height": height,
-                "logo_mode": request.logo_mode.value,
-                "status": "succeeded",
-                "image_path": image_path,
-                "error_code": None,
-                "error_message": None,
-                "created_at": now_iso,
-                "completed_at": now_iso,
-            }
+            _discard_unused_image(generation_id, image_path)
+            raise _ended_early(generation_id)
         logger.info(
             "generate success generation_id=%s brand_id=%s",
             generation_id, brand_id,
         )
         return _build_response(row, brand["name"])
 
+    except ServiceError as e:
+        logger.info(
+            "generate outcome dropped code=%s generation_id=%s brand_id=%s",
+            e.code, generation_id, brand_id,
+        )
+        raise
     except ProviderError as e:
         _mark_failed(generation_id, e.code, e.user_message)
         logger.info(
@@ -288,7 +263,19 @@ async def run_generation(
         _mark_failed(
             generation_id, "INTERNAL_ERROR", "Internal error"
         )
+        if upload_started:
+            _discard_unused_image(generation_id, image_path)
         raise GenerationCrashedError from e
+
+
+def fail_lost_generations(user_id: str) -> None:
+    """Mark the User's Generations still unfinished after 5 minutes as failed.
+
+    Call this before reading Generations: nothing else notices the ones that a
+    restart cut short. The rule itself is a database function, so that database
+    steps can apply it too.
+    """
+    get_service_client().rpc("fail_lost_generations", {"p_user_id": user_id}).execute()
 
 
 def list_generations(
@@ -306,6 +293,7 @@ def list_generations(
     if status is not None and status not in _VALID_HISTORY_STATUSES:
         raise InvalidHistoryQueryError(f"Invalid status filter: {status}")
 
+    fail_lost_generations(user_id)
     client = get_service_client()
     query = (
         client.table("generations")
@@ -358,10 +346,11 @@ def get_finished_generation(
     brand_id: UUID, user_id: str, generation_id: UUID
 ) -> GenerationDetailResponse:
     brand = get_owned_brand(brand_id, user_id)
+    fail_lost_generations(user_id)
     row = find_generation(brand_id, generation_id)
 
     # History exposes only terminal generations. A non-terminal row (pending/
-    # processing — e.g. an in-flight run or one left stuck by a crash) would fail
+    # processing, so still under way) would fail
     # GenerationDetailResponse's status enum, so treat it as not-found here.
     if row["status"] not in ("succeeded", "failed"):
         raise GenerationNotFoundError
@@ -376,7 +365,8 @@ def get_finished_generation(
 def find_generation(brand_id: UUID, generation_id: UUID) -> dict:
     """Return the Generation's row, finished or not.
 
-    Doesn't check who owns the Brand: call ``get_owned_brand`` first.
+    Doesn't check who owns the Brand: call ``get_owned_brand`` first. To report
+    its status, call ``fail_lost_generations`` first too.
     """
     result = (
         get_service_client()
@@ -390,6 +380,11 @@ def find_generation(brand_id: UUID, generation_id: UUID) -> dict:
     if result is None or result.data is None:
         raise GenerationNotFoundError
     return result.data
+
+
+def generation_image_path(brand_id: UUID | str, generation_id: UUID | str) -> str:
+    """Where the Generation's image is stored, if it gets one."""
+    return f"brands/{brand_id}/generations/{generation_id}.png"
 
 
 def _needs_stamp(request: GenerateRequest) -> bool:
@@ -437,17 +432,69 @@ def _get_brand_kit_context(brand_id: UUID, brand_name: str) -> BrandContext | No
     )
 
 
+def _update_unfinished(generation_id: UUID, values: dict) -> dict | None:
+    """Update the Generation and return its row, or None if it ended or was deleted."""
+    updated = (
+        get_service_client()
+        .table("generations")
+        .update(values)
+        .eq("id", str(generation_id))
+        .in_("status", UNFINISHED_STATUSES)
+        .execute()
+    )
+    return updated.data[0] if updated.data else None
+
+
 def _mark_failed(generation_id: UUID, code: str, message: str) -> None:
-    client = get_service_client()
-    now = datetime.now(timezone.utc).isoformat()
-    client.table("generations").update(
+    _update_unfinished(
+        generation_id,
         {
             "status": "failed",
             "error_code": code,
             "error_message": (message or "")[:1000],
-            "completed_at": now,
-        }
-    ).eq("id", str(generation_id)).execute()
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+
+def _find_outcome(generation_id: UUID) -> dict | None:
+    rows = (
+        get_service_client()
+        .table("generations")
+        .select("status, error_code, error_message")
+        .eq("id", str(generation_id))
+        .execute()
+        .data
+    )
+    return rows[0] if rows else None
+
+
+def _ended_early(generation_id: UUID) -> ServiceError:
+    """What to raise for a Generation that ended or was deleted before its run did."""
+    outcome = _find_outcome(generation_id)
+    if outcome is None:
+        return GenerationNotFoundError()
+    if outcome["status"] == "failed":
+        return ProviderFailedError(outcome["error_code"], outcome["error_message"])
+    return GenerationCrashedError()
+
+
+def _discard_unused_image(generation_id: UUID, image_path: str) -> None:
+    """Remove the stored image unless the Generation turns out to have succeeded.
+
+    A database call that raised may still have been carried out, so look first.
+    """
+    try:
+        outcome = _find_outcome(generation_id)
+        if outcome is None or outcome["status"] != "succeeded":
+            get_service_client().storage.from_(settings.STORAGE_BUCKET).remove(
+                [image_path]
+            )
+    except Exception:
+        logger.exception(
+            "Failed to remove unused image generation_id=%s path=%s",
+            generation_id, image_path,
+        )
 
 
 def _derive_download_filename(image_url: str | None, row: dict, brand_name: str) -> str | None:

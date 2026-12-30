@@ -18,6 +18,7 @@ from app.models.brand import (
     UpdateBrandRequest,
 )
 from app.services import brands
+from app.services.generations import UNFINISHED_STATUSES, generation_image_path
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +74,15 @@ async def delete_brand(
     # Step 1: Delete generation images from storage
     gen_result = (
         client.table("generations")
-        .select("image_path")
+        .select("id, status, image_path")
         .eq("brand_id", str(brand_id))
-        .not_.is_("image_path", "null")
+        .in_("status", ["succeeded", *UNFINISHED_STATUSES])
         .execute()
     )
-    for gen in gen_result.data or []:
+    unfinished = [g for g in gen_result.data if g["status"] in UNFINISHED_STATUSES]
+    for gen in gen_result.data:
+        if not gen["image_path"]:
+            continue
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([gen["image_path"]])
         except Exception as e:
@@ -106,6 +110,14 @@ async def delete_brand(
 
     # Step 4: Delete the brand row (DB cascade handles related tables)
     client.table("brands").delete().eq("id", str(brand_id)).execute()
+
+    # Step 5: Remove images stored by generations that finished during the steps above
+    for gen in unfinished:
+        image_path = generation_image_path(brand_id, gen["id"])
+        try:
+            client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
+        except Exception as e:
+            logger.warning(f"Failed to delete generation image {image_path}: {e}")
 
 
 @router.post("/{brand_id}/logo", response_model=LogoUploadResponse)
