@@ -22,3 +22,51 @@ class BrandNotFoundError(ServiceError):
 class DuplicateBrandNameError(ServiceError):
     code = "DUPLICATE_BRAND_NAME"
     message = "A brand with this name already exists"
+
+
+class LogoRequiredError(ServiceError):
+    code = "LOGO_REQUIRED"
+    message = (
+        "This logo mode requires an uploaded brand logo. "
+        "Please upload a logo on the Settings page."
+    )
+
+
+class NoActiveKeyError(ServiceError):
+    code = "NO_ACTIVE_KEY"
+
+    def __init__(self, provider: str) -> None:
+        self.message = (
+            f"No active {provider} key for this brand. "
+            "Add or activate a key on the Keys page."
+        )
+        super().__init__()
+
+
+class ProviderFailedError(ServiceError):
+    """The Provider refused, failed or took too long. ``code`` says which."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__()
+
+
+class GenerationCrashedError(ServiceError):
+    """Something on our side broke while running a Generation."""
+
+    code = "INTERNAL_ERROR"
+    message = "Something went wrong. Please try again."
+
+
+class GenerationNotFoundError(ServiceError):
+    code = "GENERATION_NOT_FOUND"
+    message = "Generation not found"
+
+
+class InvalidHistoryQueryError(ServiceError):
+    code = "VALIDATION_ERROR"
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__()
