@@ -23,3 +23,16 @@ def resize_to_preset(
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+def make_preview(image_bytes: bytes) -> bytes:
+    """Return the image as a JPEG of at most 512 pixels a side, about 20 KB."""
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
+    image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+    # JPEG has no transparency, which would otherwise turn black.
+    flat = Image.new("RGB", image.size, "white")
+    flat.paste(image, mask=image)
+
+    out = io.BytesIO()
+    flat.save(out, format="JPEG", quality=70)
+    return out.getvalue()

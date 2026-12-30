@@ -96,6 +96,12 @@ class GenerationHistoryItem(BaseModel):
     completed_at: datetime | None
 
 
+class GenerationListItem(GenerationHistoryItem):
+    """Like an item in History, but the Generation may be unfinished."""
+
+    status: GenerationStatusEnum
+
+
 class GenerationHistoryPage(BaseModel):
     items: list[GenerationHistoryItem]
     next_cursor: str | None
