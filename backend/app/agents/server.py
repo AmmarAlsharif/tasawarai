@@ -3,7 +3,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from mcp.server.mcpserver import MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.routing import Route
@@ -11,6 +10,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.agents.gate import AgentGate
 from app.agents.links import public_origin
+from app.agents.tooling import AgentServer
 from app.agents.tools import register_tools
 from app.config import settings
 
@@ -41,7 +41,7 @@ async def run_mcp_server() -> AsyncIterator[None]:
         yield
         return
     # log_level=None: anything else makes the SDK reconfigure our logging.
-    server = MCPServer("Tasawar AI", instructions=_INSTRUCTIONS, log_level=None)
+    server = AgentServer("Tasawar AI", instructions=_INSTRUCTIONS, log_level=None)
     register_tools(server)
     # Called for the session manager it creates; the app it returns isn't used.
     # Stateless, so any copy of the backend can answer any request.

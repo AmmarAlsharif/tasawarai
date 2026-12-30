@@ -114,6 +114,6 @@ def _brand_kit_use(status: KitStatusEnum) -> BrandKitUse:
     if not used:
         note = (
             "The Brand Kit isn't used in images because it is incomplete. "
-            "It needs at least a tone, an audience and one color."
+            "It needs at least a tone, an audience and one color (see update_brand_kit)."
         )
     return BrandKitUse(status=status, used=used, note=note)
