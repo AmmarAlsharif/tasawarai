@@ -23,6 +23,7 @@ from app.models.generation import (
     LogoModeEnum,
     ProviderEnum,
 )
+from app.services.brands import get_owned_brand
 from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
 from app.services.postprocess import resize_to_preset
 from app.services.presets import (
@@ -53,21 +54,6 @@ def _error_response(status_code: int, code: str, message: str) -> HTTPException:
             }
         },
     )
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
 
 
 def _get_active_key_or_400(brand_id: UUID, provider: str) -> dict:
@@ -270,7 +256,7 @@ async def generate_image(
     body: GenerateRequest,
     current_user: User = Depends(get_current_user),
 ) -> GenerationResponse:
-    brand = _get_brand_or_404(brand_id, current_user.id)
+    brand = get_owned_brand(brand_id, current_user.id)
     brand_name = brand["name"]
     brand_has_logo = bool(brand.get("logo_path"))
 
@@ -496,7 +482,7 @@ async def list_generation_history(
     status: str | None = Query(None),
     cursor: str | None = Query(None),
 ) -> GenerationHistoryPage:
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand(brand_id, current_user.id)
 
     if provider is not None and provider not in _VALID_HISTORY_PROVIDERS:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid provider filter: {provider}")
@@ -557,7 +543,7 @@ async def get_generation_detail(
     generation_id: UUID,
     current_user: User = Depends(get_current_user),
 ) -> GenerationDetailResponse:
-    brand = _get_brand_or_404(brand_id, current_user.id)
+    brand = get_owned_brand(brand_id, current_user.id)
 
     client = get_service_client()
     row = _find_generation_or_404(client, brand_id, generation_id)
@@ -595,7 +581,7 @@ async def delete_generation(
     generation_id: UUID,
     current_user: User = Depends(get_current_user),
 ) -> None:
-    _get_brand_or_404(brand_id, current_user.id)
+    get_owned_brand(brand_id, current_user.id)
 
     client = get_service_client()
     row = _find_generation_or_404(client, brand_id, generation_id)

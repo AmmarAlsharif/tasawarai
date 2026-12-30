@@ -7,6 +7,16 @@ from uuid import uuid4
 
 from app.config import settings
 from app.routers import admin, brands, generations, health, keys, kit, me
+from app.services.errors import (
+    BrandNotFoundError,
+    DuplicateBrandNameError,
+    ServiceError,
+)
+
+_SERVICE_ERROR_STATUS: dict[type[ServiceError], int] = {
+    BrandNotFoundError: 404,
+    DuplicateBrandNameError: 409,
+}
 
 
 @asynccontextmanager
@@ -50,6 +60,20 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         status_code=exc.status_code,
         content={"detail": exc.detail},
         headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(ServiceError)
+async def service_error_handler(request: Request, exc: ServiceError):
+    return JSONResponse(
+        status_code=_SERVICE_ERROR_STATUS[type(exc)],
+        content={
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "request_id": str(uuid4()),
+            }
+        },
     )
 
 
