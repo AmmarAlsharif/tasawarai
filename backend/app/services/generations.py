@@ -22,6 +22,7 @@ from app.models.generation import (
     GenerationHistoryItem,
     GenerationHistoryPage,
     GenerationHistoryStatusEnum,
+    GenerationListItem,
     GenerationResponse,
     LogoModeEnum,
     ProviderEnum,
@@ -37,7 +38,9 @@ from app.services.errors import (
     ProviderFailedError,
     ServiceError,
 )
-from app.services.postprocess import resize_to_preset
+from app.services.kit_summary import KitStatusEnum
+from app.services.kits import get_kit
+from app.services.postprocess import make_preview, resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
@@ -77,13 +80,54 @@ def check_generation(
 ) -> CheckedGeneration:
     """Refuse a request that can't succeed, before anything is stored or charged."""
     brand = get_owned_brand(brand_id, user_id)
-    if _needs_stamp(request) and not brand.get("logo_path"):
-        raise LogoRequiredError
+    _check_logo(brand, request.logo_mode)
     return CheckedGeneration(
         request=request,
         brand=brand,
         active_key=_get_active_key(brand_id, request.provider.value),
         brand_context=_get_brand_kit_context(brand_id, brand["name"]),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationOptions:
+    """What the Brand can use now, and the refusals ``check_generation`` would raise."""
+
+    providers: list[ProviderEnum]
+    logo_modes: list[LogoModeEnum]
+    kit_status: KitStatusEnum
+    refusals: list[ServiceError]
+
+
+def get_generation_options(brand_id: UUID, user_id: str) -> GenerationOptions:
+    """Run the checks of ``check_generation`` for every Provider and Logo Mode."""
+    brand = get_owned_brand(brand_id, user_id)
+    refusals: list[ServiceError] = []
+
+    providers = []
+    for provider in ProviderEnum:
+        try:
+            _get_active_key(brand_id, provider.value)
+            providers.append(provider)
+        except NoActiveKeyError as refusal:
+            refusals.append(refusal)
+
+    logo_modes = []
+    logo_refusal = None
+    for logo_mode in LogoModeEnum:
+        try:
+            _check_logo(brand, logo_mode)
+            logo_modes.append(logo_mode)
+        except LogoRequiredError as refusal:
+            logo_refusal = refusal  # the same for every mode, so reported once
+    if logo_refusal is not None:
+        refusals.append(logo_refusal)
+
+    return GenerationOptions(
+        providers=providers,
+        logo_modes=logo_modes,
+        kit_status=get_kit(brand_id, user_id).status,
+        refusals=refusals,
     )
 
 
@@ -199,7 +243,7 @@ async def run_generation(
 
         image_bytes = resize_to_preset(result.image_bytes, width, height)
 
-        if _needs_stamp(request):
+        if _needs_stamp(request.logo_mode):
             logo_bytes = client.storage.from_(settings.STORAGE_BUCKET).download(
                 brand["logo_path"]
             )
@@ -294,52 +338,76 @@ def list_generations(
         raise InvalidHistoryQueryError(f"Invalid status filter: {status}")
 
     fail_lost_generations(user_id)
-    client = get_service_client()
     query = (
-        client.table("generations")
+        get_service_client()
+        .table("generations")
         .select("*")
         .eq("brand_id", str(brand_id))
         .in_("status", ["succeeded", "failed"])
     )
-
     if provider:
         query = query.eq("provider", provider)
     if status:
         query = query.eq("status", status)
-
-    if cursor:
-        cursor_created_at, cursor_id = _decode_cursor(cursor)
-        query = query.or_(
-            f"created_at.lt.{cursor_created_at},"
-            f"and(created_at.eq.{cursor_created_at},id.lt.{cursor_id})"
-        )
-
-    query = query.order("created_at", desc=True).order("id", desc=True).limit(HISTORY_PAGE_SIZE + 1)
-
-    result = query.execute()
-    rows = result.data or []
-
-    has_next = len(rows) > HISTORY_PAGE_SIZE
-    if has_next:
-        rows = rows[:HISTORY_PAGE_SIZE]
-
-    items = [_build_history_item(row) for row in rows]
-
-    next_cursor = None
-    if has_next and rows:
-        last = rows[-1]
-        next_cursor = _encode_cursor(last["created_at"], last["id"])
+    rows, next_cursor = _fetch_page(query, cursor)
 
     logger.info(
         "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
-        brand_id, provider, status, bool(cursor), len(items), has_next,
+        brand_id, provider, status, bool(cursor), len(rows), next_cursor is not None,
     )
 
     return GenerationHistoryPage(
-        items=items,
+        items=[GenerationHistoryItem(**_list_item_fields(row)) for row in rows],
         next_cursor=next_cursor,
         page_size=HISTORY_PAGE_SIZE,
     )
+
+
+def list_all_generations(
+    brand_id: UUID, user_id: str, cursor: str | None = None
+) -> tuple[list[GenerationListItem], str | None]:
+    """Return one page of the Brand's Generations, unfinished ones too, newest first.
+
+    The second value is the cursor of the next page, or None on the last one.
+    """
+    get_owned_brand(brand_id, user_id)
+    fail_lost_generations(user_id)
+    query = (
+        get_service_client()
+        .table("generations")
+        .select("*")
+        .eq("brand_id", str(brand_id))
+    )
+    rows, next_cursor = _fetch_page(query, cursor)
+    items = [GenerationListItem(**_list_item_fields(row)) for row in rows]
+    return items, next_cursor
+
+
+def get_generation(
+    brand_id: UUID, user_id: str, generation_id: UUID
+) -> GenerationResponse:
+    """Return the Generation, finished or not."""
+    brand = get_owned_brand(brand_id, user_id)
+    fail_lost_generations(user_id)
+    return _build_response(find_generation(brand_id, generation_id), brand["name"])
+
+
+def load_preview(brand_id: UUID, generation_id: UUID) -> bytes | None:
+    """Return a small JPEG of a succeeded Generation's image, or None if that fails.
+
+    Doesn't check who owns the Brand: call ``get_generation`` first.
+    """
+    try:
+        image = (
+            get_service_client()
+            .storage.from_(settings.STORAGE_BUCKET)
+            .download(generation_image_path(brand_id, generation_id))
+        )
+        return make_preview(image)
+    except Exception:
+        # The preview is an extra: the Generation and its link are still good.
+        logger.exception("Failed to make a preview generation_id=%s", generation_id)
+        return None
 
 
 def get_finished_generation(
@@ -387,8 +455,35 @@ def generation_image_path(brand_id: UUID | str, generation_id: UUID | str) -> st
     return f"brands/{brand_id}/generations/{generation_id}.png"
 
 
-def _needs_stamp(request: GenerateRequest) -> bool:
-    return request.logo_mode in (LogoModeEnum.watermark, LogoModeEnum.both)
+def _fetch_page(query, cursor: str | None) -> tuple[list[dict], str | None]:
+    """Run a query on Generations for one page, newest first, and the next cursor."""
+    if cursor:
+        cursor_created_at, cursor_id = _decode_cursor(cursor)
+        query = query.or_(
+            f"created_at.lt.{cursor_created_at},"
+            f"and(created_at.eq.{cursor_created_at},id.lt.{cursor_id})"
+        )
+    rows = (
+        query.order("created_at", desc=True)
+        .order("id", desc=True)
+        .limit(HISTORY_PAGE_SIZE + 1)
+        .execute()
+        .data
+        or []
+    )
+    if len(rows) <= HISTORY_PAGE_SIZE:
+        return rows, None
+    rows = rows[:HISTORY_PAGE_SIZE]
+    return rows, _encode_cursor(rows[-1]["created_at"], rows[-1]["id"])
+
+
+def _needs_stamp(logo_mode: LogoModeEnum) -> bool:
+    return logo_mode in (LogoModeEnum.watermark, LogoModeEnum.both)
+
+
+def _check_logo(brand: dict, logo_mode: LogoModeEnum) -> None:
+    if _needs_stamp(logo_mode) and not brand.get("logo_path"):
+        raise LogoRequiredError
 
 
 def _get_active_key(brand_id: UUID, provider: str) -> dict:
@@ -574,24 +669,25 @@ def _decode_cursor(cursor: str) -> tuple[str, str]:
     return parsed_created_at.isoformat(), str(parsed_id)
 
 
-def _build_history_item(row: dict) -> GenerationHistoryItem:
-    image_url = _build_public_image_url(row.get("image_path"))
-    error_message = row.get("error_message") if row.get("status") == "failed" else None
-    return GenerationHistoryItem(
-        id=row["id"],
-        prompt_excerpt=_build_prompt_excerpt(row["prompt"]),
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        image_url=image_url,
-        error_message=error_message,
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-    )
+def _list_item_fields(row: dict) -> dict:
+    """What a list shows of a Generation, for either kind of list."""
+    return {
+        "id": row["id"],
+        "prompt_excerpt": _build_prompt_excerpt(row["prompt"]),
+        "provider": row["provider"],
+        "model": row["model"],
+        "platform_preset": row["platform_preset"],
+        "width": row["width"],
+        "height": row["height"],
+        "logo_mode": row["logo_mode"],
+        "status": row["status"],
+        "image_url": _build_public_image_url(row.get("image_path")),
+        "error_message": (
+            row.get("error_message") if row.get("status") == "failed" else None
+        ),
+        "created_at": row["created_at"],
+        "completed_at": row.get("completed_at"),
+    }
 
 
 def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
