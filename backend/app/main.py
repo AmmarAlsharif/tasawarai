@@ -5,6 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from uuid import uuid4
 
+from app.agents import discovery
+from app.agents.server import mcp_route, run_mcp_server
 from app.config import settings
 from app.routers import admin, brands, generations, health, keys, kit, me
 from app.services.errors import (
@@ -33,7 +35,8 @@ _SERVICE_ERROR_STATUS: dict[type[ServiceError], int] = {
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
+    async with run_mcp_server():
+        yield
 
 
 app = FastAPI(
@@ -58,6 +61,8 @@ app.include_router(brands.router)
 app.include_router(keys.router)
 app.include_router(kit.router)
 app.include_router(generations.router)
+app.include_router(discovery.router)
+app.router.routes.append(mcp_route)
 
 
 @app.exception_handler(HTTPException)

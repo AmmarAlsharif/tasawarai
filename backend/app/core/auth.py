@@ -23,9 +23,27 @@ _jwks_client = PyJWKClient(
 )
 
 
+# RFC 9068: what Clerk puts in the header of a token it issues to an Agent. Web
+# session tokens carry a different type.
+_AGENT_TOKEN_TYPES = ("at+jwt", "application/at+jwt")
+
+
 class User(BaseModel):
     id: str
     email: str
+
+
+class AgentTokenClaims(BaseModel):
+    clerk_user_id: str
+    client_id: str
+
+
+class InvalidAgentTokenError(Exception):
+    """The token isn't one Clerk issued to an Agent for this address."""
+
+
+class SigningKeysUnavailableError(Exception):
+    """Clerk's signing keys are needed and can't be fetched, so nothing is verified."""
 
 
 def is_admin_email(email: str) -> bool:
@@ -141,7 +159,7 @@ def get_current_user(
         ) from None
 
     azp = payload.get("azp")
-    if not isinstance(azp, str) or not azp or azp not in _authorized_parties():
+    if _is_agent_token(token) or not isinstance(azp, str) or not azp or azp not in _authorized_parties():
         logger.warning("Invalid authentication token")
         raise _auth_error(
             status.HTTP_401_UNAUTHORIZED,
@@ -177,6 +195,38 @@ def get_current_user(
         ) from None
 
     return User(id=user_id, email=email)
+
+
+def verify_agent_token(token: str) -> AgentTokenClaims:
+    """Check an Agent's bearer token and return who it speaks for.
+
+    Blocks while Clerk's keys are fetched, so call it off the event loop.
+    """
+    try:
+        if not _is_agent_token(token):
+            raise InvalidAgentTokenError
+        claims = jwt.decode(
+            token,
+            _jwks_client.get_signing_key_from_jwt(token).key,
+            algorithms=["RS256"],
+            issuer=settings.CLERK_ISSUER,
+            audience=settings.MCP_PUBLIC_URL,
+            leeway=5,
+            options={"require": ["exp", "iat", "iss", "sub", "aud", "client_id"]},
+        )
+    except PyJWKClientConnectionError:
+        raise SigningKeysUnavailableError from None
+    except PyJWTError:
+        raise InvalidAgentTokenError from None
+
+    sub, client_id = claims["sub"], claims["client_id"]
+    if not sub.strip() or not isinstance(client_id, str) or not client_id.strip():
+        raise InvalidAgentTokenError
+    return AgentTokenClaims(clerk_user_id=sub, client_id=client_id)
+
+
+def _is_agent_token(token: str) -> bool:
+    return str(jwt.get_unverified_header(token).get("typ")).lower() in _AGENT_TOKEN_TYPES
 
 
 def get_current_admin_user(user: User = Depends(get_current_user)) -> User:

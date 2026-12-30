@@ -50,6 +50,13 @@ class FakeSupabase:
             "updated_at": now,
             "completed_at": None,
         },
+        "agent_connections": lambda now: {
+            "id": str(uuid4()),
+            "can_generate": False,
+            "disconnected_at": None,
+            "first_used_at": now,
+            "last_used_at": now,
+        },
     }
 
     def __init__(self):
@@ -225,9 +232,11 @@ class _FakeQuery:
         return self
 
     def upsert(self, values, on_conflict, ignore_duplicates=False):
+        keys = on_conflict.split(",")
+
         def run():
             for row in self._db.rows[self._table]:
-                if row[on_conflict] == values[on_conflict]:
+                if all(row[key] == values[key] for key in keys):
                     if ignore_duplicates:
                         return []
                     return [dict(self._db.update_row(self._table, row, values))]
@@ -238,6 +247,12 @@ class _FakeQuery:
 
     def eq(self, column, value):
         self._filters.append(lambda row: row[column] == value)
+        return self
+
+    def is_(self, column, value):
+        if value != "null":
+            raise NotImplementedError(value)
+        self._filters.append(lambda row: row[column] is None)
         return self
 
     def in_(self, column, values):
