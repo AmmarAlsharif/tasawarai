@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -163,7 +164,12 @@ def test_only_the_users_lost_generations_are_marked_failed(postgres):
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
 @pytest.mark.parametrize(
-    "function", ["fail_lost_generations(uuid)", "start_agent_generation(jsonb)"]
+    "function",
+    [
+        "fail_lost_generations(uuid)",
+        "start_agent_generation(jsonb)",
+        "agent_limit_reached(text,timestamptz,timestamptz)",
+    ],
 )
 def test_only_the_backend_may_run_the_generation_functions(postgres, role, function):
     [[allowed]] = postgres.run(
@@ -208,6 +214,8 @@ def _start_generation(postgres, user_id=ALICE, **overrides):
         "agent_user_id": user_id,
         "agent_connection_id": user_id,
         "agent_request_id": "coffee-1",
+        "max_unfinished": 3,
+        "max_daily": 50,
         **overrides,
     }
     return _run_start_function(postgres, request)
@@ -316,6 +324,143 @@ def test_what_belongs_to_another_user_cannot_be_used(
 ):
     assert _start_generation(postgres, **overrides) == {"outcome": outcome}
     assert _count_generations(postgres) == 0
+
+
+# --- Agent Limits ---
+
+ALICES_OTHER = "00000000-0000-0000-0000-0000000000a2"
+
+
+@pytest.fixture
+def two_agents_and_brands(postgres, agents):
+    """Alice also has a second Agent, with Spending Permission, and a second Brand."""
+    postgres.run(
+        f"""
+        INSERT INTO agent_connections (id, user_id, client_id, name, can_generate)
+          VALUES ('{ALICES_OTHER}', '{ALICE}', 'codex', 'Codex', true);
+        INSERT INTO brands (id, owner_user_id, name)
+          VALUES ('{ALICES_OTHER}', '{ALICE}', 'Other');
+        """
+    )
+
+
+def _start_at_once(postgres, count):
+    """Different requests at the same moment, from both of Alice's Agents and Brands."""
+    mix = list(product([ALICE, ALICES_OTHER], repeat=2))
+
+    def start(number):
+        connection_id, brand_id = mix[number % len(mix)]
+        return _start_generation(
+            postgres,
+            agent_connection_id=connection_id,
+            brand_id=brand_id,
+            agent_request_id=f"at-once-{number}",
+        )
+
+    with ThreadPoolExecutor(count) as pool:
+        return [result["outcome"] for result in pool.map(start, range(count))]
+
+
+def _add_agent_generations(postgres, count, status, age, user_id=ALICE):
+    """Generations an Agent of the User started earlier, one second apart."""
+    ended = {
+        "failed": "'PROVIDER_SERVER_ERROR', now()",
+        "processing": "NULL, NULL",
+    }[status]
+    postgres.run(
+        f"""
+        INSERT INTO generations
+          (brand_id, prompt, provider, model, platform_preset, width, height, status,
+           error_code, completed_at, created_at,
+           source, agent_user_id, agent_connection_id, agent_request_id)
+        SELECT '{user_id}', 'Earlier', 'openai', 'gpt-image-2', 'instagram_post',
+          1080, 1080, '{status}', {ended},
+          now() - interval '{age}' + n * interval '1 second',
+          'agent', '{user_id}', '{user_id}', gen_random_uuid()
+        FROM generate_series(0, {count} - 1) n;
+        """
+    )
+
+
+def test_simultaneous_requests_cannot_pass_the_unfinished_limit(
+    postgres, two_agents_and_brands
+):
+    outcomes = _start_at_once(postgres, 20)
+
+    assert sorted(outcomes) == ["created"] * 3 + ["unfinished_limit"] * 17
+    assert _count_generations(postgres) == 3
+
+
+def test_simultaneous_requests_cannot_pass_the_daily_limit(
+    postgres, two_agents_and_brands
+):
+    """Failed Generations fill all but two of the 50 places."""
+    _add_agent_generations(postgres, 48, "failed", age="23 hours")
+
+    outcomes = _start_at_once(postgres, 20)
+
+    assert sorted(outcomes) == ["created"] * 2 + ["daily_limit"] * 18
+    assert _count_generations(postgres) == 50
+
+
+def test_a_daily_refusal_ends_when_the_oldest_is_a_day_old(postgres, agents):
+    _add_agent_generations(postgres, 50, "failed", age="23 hours")
+
+    refused = _start_generation(postgres)
+
+    assert refused["outcome"] == "daily_limit"
+    assert 3590 <= refused["retry_in_seconds"] <= 3600
+    [[on_time]] = postgres.run(
+        f"SELECT '{refused['retry_at']}'::timestamptz - min(created_at) "
+        "BETWEEN '24 hours' AND '24 hours 1 second' FROM generations"
+    )
+    assert on_time == "t"
+
+
+def test_generations_over_a_day_old_do_not_count(postgres, agents):
+    _add_agent_generations(postgres, 50, "failed", age="24 hours 1 minute")
+
+    assert _start_generation(postgres)["outcome"] == "created"
+
+
+def test_an_unfinished_refusal_ends_when_the_oldest_would_be_lost(postgres, agents):
+    _add_agent_generations(postgres, 3, "processing", age="4 minutes")
+
+    refused = _start_generation(postgres)
+
+    assert refused["outcome"] == "unfinished_limit"
+    assert 50 <= refused["retry_in_seconds"] <= 60
+
+
+def test_lost_generations_are_failed_before_the_limits_are_checked(postgres, agents):
+    _add_agent_generations(postgres, 3, "processing", age="6 minutes")
+
+    assert _start_generation(postgres)["outcome"] == "created"
+    assert postgres.run(
+        "SELECT error_code, count(*) FROM generations GROUP BY 1 ORDER BY 1"
+    ) == [["LOST", "3"], ["", "1"]]
+
+
+def test_a_repeat_is_found_even_when_the_limits_are_reached(postgres, agents):
+    started = _start_generation(postgres)
+
+    repeated = _start_generation(postgres, max_unfinished=1, max_daily=1)
+
+    assert repeated == {"outcome": "existing", "generation": started["generation"]}
+
+
+def test_web_generations_and_other_users_do_not_count(postgres, agents):
+    _add_generation(postgres, "from the web app", "processing", "1 minute")
+    _add_agent_generations(postgres, 1, "processing", age="1 minute", user_id=BOB)
+
+    started = _start_generation(postgres, max_unfinished=1, max_daily=1)
+
+    assert started["outcome"] == "created"
+
+
+def test_a_request_without_limits_is_an_error(postgres, agents):
+    with pytest.raises(AssertionError, match="max_daily are required"):
+        _start_generation(postgres, max_daily=None)
 
 
 def test_simultaneous_repeats_ask_the_provider_once(

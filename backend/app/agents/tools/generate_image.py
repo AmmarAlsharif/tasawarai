@@ -1,3 +1,4 @@
+from datetime import timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -9,6 +10,7 @@ from pydantic import StringConstraints
 from app.agents.context import current_connection
 from app.agents.links import account_url
 from app.agents.tooling import AgentToolError, SpendingNotAllowedError, agent_tool
+from app.config import settings
 from app.models.agent_connection import AgentConnection
 from app.models.generation import (
     GenerateRequest,
@@ -55,6 +57,9 @@ def register(server: MCPServer) -> None:
         you want. If you can't tell whether a call went through, repeat it with the same
         request_id and details: you get the original Generation and nothing is charged
         twice.
+
+        All the user's agents together may have only a few unfinished images at once,
+        and start a limited number per 24 hours. A refusal says when to try again.
         """
         connection = current_connection()
         request = GenerateRequest(
@@ -112,5 +117,28 @@ def _start(
             )
         case "brand_not_found":
             raise BrandNotFoundError
+        case "daily_limit":
+            raise AgentToolError(
+                "DAILY_LIMIT_REACHED",
+                "The user's agents may start at most "
+                f"{settings.AGENT_MAX_DAILY_GENERATIONS} images per 24 hours, failed "
+                f"ones included. Try again {_describe_wait(start)}.",
+                retryable=True,
+            )
+        case "unfinished_limit":
+            raise AgentToolError(
+                "UNFINISHED_LIMIT_REACHED",
+                "The user's agents may have at most "
+                f"{settings.AGENT_MAX_UNFINISHED_GENERATIONS} unfinished images at "
+                "once. Try again when one of them finishes, at the latest "
+                f"{_describe_wait(start)}.",
+                retryable=True,
+            )
         case outcome:
             raise RuntimeError(f"Unknown outcome: {outcome}")
+
+
+def _describe_wait(start: generations.AgentGenerationStart) -> str:
+    """When to try again, also as a duration for Agents that don't know the time."""
+    retry_at = start.retry_at.astimezone(timezone.utc)
+    return f"in {start.retry_in_seconds} seconds ({retry_at:%Y-%m-%d %H:%M:%S} UTC)"

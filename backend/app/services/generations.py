@@ -150,12 +150,15 @@ def create_generation(checked: CheckedGeneration) -> UUID:
 class AgentGenerationStart:
     """What the database made of an Agent's request.
 
-    ``outcome`` is "created", "existing", "no_spending_permission", "disconnected" or
-    "brand_not_found". Only the first two come with the Generation's row.
+    ``outcome`` is "created", "existing", "no_spending_permission", "disconnected",
+    "brand_not_found", "daily_limit" or "unfinished_limit". Only the first two come with the
+    Generation's row, and only a reached Agent Limit with when to try again.
     """
 
     outcome: str
     row: dict | None
+    retry_at: datetime | None
+    retry_in_seconds: int | None
 
 
 def create_agent_generation(
@@ -163,7 +166,7 @@ def create_agent_generation(
 ) -> AgentGenerationStart:
     """Store an Agent's Generation as pending, unless the database refuses it.
 
-    One atomic step (migration 00020), so simultaneous requests can't get past it.
+    One atomic step (migration 00021), so simultaneous requests can't get past it.
     Only "created" may be followed by running the Generation.
     """
     result = (
@@ -176,13 +179,21 @@ def create_agent_generation(
                     "agent_user_id": connection.user_id,
                     "agent_connection_id": connection.id,
                     "agent_request_id": request_id,
+                    "max_unfinished": settings.AGENT_MAX_UNFINISHED_GENERATIONS,
+                    "max_daily": settings.AGENT_MAX_DAILY_GENERATIONS,
                 }
             },
         )
         .execute()
         .data
     )
-    return AgentGenerationStart(result["outcome"], result.get("generation"))
+    retry_at = result.get("retry_at")
+    return AgentGenerationStart(
+        outcome=result["outcome"],
+        row=result.get("generation"),
+        retry_at=datetime.fromisoformat(retry_at) if retry_at else None,
+        retry_in_seconds=result.get("retry_in_seconds"),
+    )
 
 
 def find_agent_generation(user_id: str, request_id: str) -> dict | None:
