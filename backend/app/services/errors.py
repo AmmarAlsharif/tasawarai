@@ -79,6 +79,14 @@ class GenerationCrashedError(ServiceError):
     code = "INTERNAL_ERROR"
     message = "Something went wrong. Please try again."
 
+    def __init__(self, provider_was_asked: bool = False) -> None:
+        if provider_was_asked:
+            self.message = (
+                "Something went wrong on our side. "
+                "You may have been charged by the provider."
+            )
+        super().__init__()
+
 
 class GenerationNotFoundError(ServiceError):
     code = "GENERATION_NOT_FOUND"

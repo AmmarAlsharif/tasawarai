@@ -100,7 +100,8 @@ def _start(
     match start.outcome:
         case "created":
             # Handed over from this worker thread, which runs to its end even if the
-            # Agent hangs up. So a Generation is never created without being run.
+            # Agent hangs up. Only if the database's answer above got lost is there a
+            # Generation that never runs. It ends as lost (see ADR 0002).
             from_thread.run_sync(
                 generations.run_in_background, checked, UUID(start.row["id"])
             )

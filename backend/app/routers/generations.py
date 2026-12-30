@@ -6,6 +6,7 @@ from storage3.exceptions import StorageException
 
 from app.config import settings
 from app.core.auth import User, get_current_user
+from app.core.storage import is_missing_file_error
 from app.core.supabase import get_service_client
 from app.models.generation import (
     GenerateRequest,
@@ -31,18 +32,6 @@ def _error_response(status_code: int, code: str, message: str) -> HTTPException:
                 "request_id": str(uuid4()),
             }
         },
-    )
-
-
-def _is_already_missing_storage_error(exc: Exception) -> bool:
-    status_code = str(getattr(exc, "status", ""))
-    error_code = str(getattr(exc, "code", "")).lower()
-    message = str(getattr(exc, "message", str(exc))).lower()
-    return (
-        status_code == "404"
-        or error_code in {"not_found", "notfound", "object_not_found", "objectnotfound"}
-        or "not found" in message
-        or "does not exist" in message
     )
 
 
@@ -92,14 +81,12 @@ async def delete_generation(
     client = get_service_client()
     row = generations.find_generation(brand_id, generation_id)
 
-    # A Generation still under way can store its image at any moment.
-    unfinished = row["status"] in generations.UNFINISHED_STATUSES
     image_path = row.get("image_path")
     if image_path:
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
         except StorageException as exc:
-            if _is_already_missing_storage_error(exc):
+            if is_missing_file_error(exc):
                 pass
             else:
                 logger.warning(
@@ -114,7 +101,7 @@ async def delete_generation(
     # Storage is removed first (above) so a "deleted" image is never left publicly
     # reachable. If the DB delete fails after that, surface a clean retryable error:
     # the row briefly points at a now-missing object, and a retry heals it (the
-    # storage remove tolerates an already-missing object via _is_already_missing_storage_error).
+    # storage remove tolerates an already-missing object via is_missing_file_error).
     try:
         client.table("generations").delete().eq("id", str(generation_id)).eq(
             "brand_id", str(brand_id)
@@ -129,13 +116,15 @@ async def delete_generation(
             "Failed to delete the generation. Please try again.",
         )
 
-    if unfinished:
+    # One still under way can store its image at any moment, and a failed one can have
+    # left an image behind when its run was cut short.
+    if row["status"] != "succeeded":
         image_path = generations.generation_image_path(brand_id, generation_id)
         try:
             client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
         except Exception as exc:
             logger.warning(
-                "late image delete failed brand_id=%s generation_id=%s path=%s error=%s",
+                "leftover image delete failed brand_id=%s generation_id=%s path=%s error=%s",
                 brand_id, generation_id, image_path, exc,
             )
 

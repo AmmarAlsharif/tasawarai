@@ -34,7 +34,16 @@ LOGO_REQUIRED = (
     "This logo mode requires an uploaded brand logo. "
     "Please upload a logo on the Settings page.",
 )
-TIMEOUT = (502, "TIMEOUT", "The request took too long to complete. Please try again.")
+TIMEOUT = (
+    502,
+    "TIMEOUT",
+    "The request took too long to complete. You may have been charged by the provider.",
+)
+CRASH_AFTER_THE_PROVIDER = (
+    500,
+    "INTERNAL_ERROR",
+    "Something went wrong on our side. You may have been charged by the provider.",
+)
 
 # No test may reach a real Provider.
 pytestmark = pytest.mark.usefixtures("providers")
@@ -388,16 +397,51 @@ def test_slow_provider_is_given_up_on_after_two_minutes(
     _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
 
 
-@pytest.mark.usefixtures("logo")
-def test_failure_on_our_side_hides_the_details(alice, brand, supabase):
-    supabase.storage.files.clear()
+def test_failure_before_the_provider_is_asked_hides_the_details(
+    alice, brand, supabase, providers, monkeypatch
+):
+    run_function = supabase.rpc
 
-    response = _generate(alice, brand, logo_mode="watermark")
+    def break_vault(function, params):
+        if function == "read_vault_secret":
+            raise RuntimeError("secret detail")
+        return run_function(function, params)
+
+    monkeypatch.setattr(supabase, "rpc", break_vault)
+
+    response = _generate(alice, brand)
 
     assert_error(
         response, 500, "INTERNAL_ERROR", "Something went wrong. Please try again."
     )
     _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
+    assert providers.requests == []
+
+
+@pytest.mark.usefixtures("logo")
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+def test_a_logo_whose_file_is_gone_fails_before_the_provider_is_asked(
+    alice, brand, supabase, providers, logo_mode
+):
+    supabase.storage.files.clear()
+
+    response = _generate(alice, brand, logo_mode=logo_mode)
+
+    assert_error(response, *LOGO_REQUIRED)
+    _assert_failed_in_history(alice, brand, *LOGO_REQUIRED[1:])
+    assert providers.requests == []
+
+
+@pytest.mark.usefixtures("logo")
+def test_a_logo_deleted_while_the_provider_works_is_still_stamped(
+    alice, brand, supabase, providers
+):
+    providers.meanwhile(lambda: alice.delete(f"/brands/{brand['id']}/logo"))
+
+    response = _generate(alice, brand, logo_mode="watermark")
+
+    assert response.status_code == 200
+    assert _has_logo_stamp(supabase, response.json()["image_url"])
 
 
 @pytest.fixture
@@ -519,9 +563,52 @@ def test_upload_that_breaks_after_storing_the_image_leaves_no_image(
 
     supabase.storage.after_upload = break_connection
 
-    assert _generate(alice, brand).status_code == 500
+    assert_error(_generate(alice, brand), *CRASH_AFTER_THE_PROVIDER)
 
-    _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
+    _assert_failed_in_history(alice, brand, *CRASH_AFTER_THE_PROVIDER[1:])
+    assert supabase.storage.files == {}
+
+
+@pytest.fixture
+def break_storing_the_outcome(supabase, monkeypatch):
+    """Neither a success nor a failure can be stored, but Generations can be read."""
+    update_row = supabase.update_row
+
+    def update_unless_ending(table, row, values):
+        if values.get("status") in ("succeeded", "failed") and (
+            values.get("error_code") != "LOST"
+        ):
+            raise RuntimeError("database is down")
+        return update_row(table, row, values)
+
+    monkeypatch.setattr(supabase, "update_row", update_unless_ending)
+
+
+@pytest.mark.usefixtures("break_storing_the_outcome")
+def test_an_outcome_that_cannot_be_stored_leaves_no_image(alice, brand, supabase):
+    with pytest.raises(RuntimeError):  # the test client's view of a plain 500
+        _generate(alice, brand)
+
+    assert supabase.storage.files == {}
+
+
+@both_deletions
+@pytest.mark.usefixtures("break_storing_the_outcome")
+def test_deleting_a_failed_generation_removes_an_image_left_behind(
+    alice, brand, supabase, lose, delete
+):
+    """As when the backend stops between storing the image and storing the outcome."""
+    supabase.storage.after_upload = lambda: setattr(
+        supabase.storage, "remove_error", ConnectionError()
+    )
+    with pytest.raises(RuntimeError):
+        _generate(alice, brand)
+    supabase.storage.remove_error = None
+    assert len(supabase.storage.files) == 1
+    lose()
+
+    delete(alice, brand, supabase)
+
     assert supabase.storage.files == {}
 
 
