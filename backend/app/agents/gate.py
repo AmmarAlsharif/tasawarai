@@ -14,7 +14,7 @@ from app.config import settings
 from app.core.auth import InvalidAgentTokenError, resolve_profile, verify_agent_token
 from app.models.agent_connection import AgentConnection
 from app.services import agent_connections
-from app.services.agent_connections import AgentDisconnectedError
+from app.services.errors import AgentDisconnectedError
 
 logger = logging.getLogger(__name__)
 

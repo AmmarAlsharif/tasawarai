@@ -8,8 +8,11 @@ from uuid import uuid4
 from app.agents import discovery
 from app.agents.server import mcp_route, run_mcp_server
 from app.config import settings
-from app.routers import admin, brands, generations, health, keys, kit, me
+from app.routers import admin, agent_connections, brands, generations, health, keys, kit, me
 from app.services.errors import (
+    AgentAccessOffError,
+    AgentConnectionNotFoundError,
+    AgentDisconnectedError,
     BrandNotFoundError,
     DuplicateBrandNameError,
     GenerationCrashedError,
@@ -22,6 +25,9 @@ from app.services.errors import (
 )
 
 _SERVICE_ERROR_STATUS: dict[type[ServiceError], int] = {
+    AgentAccessOffError: 404,
+    AgentConnectionNotFoundError: 404,
+    AgentDisconnectedError: 409,
     BrandNotFoundError: 404,
     DuplicateBrandNameError: 409,
     GenerationCrashedError: 500,
@@ -56,6 +62,7 @@ app.add_middleware(
 
 app.include_router(health.router, tags=["health"])
 app.include_router(me.router, tags=["account"])
+app.include_router(agent_connections.router)
 app.include_router(admin.router)
 app.include_router(brands.router)
 app.include_router(keys.router)

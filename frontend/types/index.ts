@@ -214,3 +214,18 @@ export interface AdminBrandsPage {
   per_page: number
   total: number
 }
+
+export interface AgentConnection {
+  id: string
+  client_id: string
+  name: string
+  can_generate: boolean
+  disconnected_at: string | null
+  first_used_at: string
+  last_used_at: string
+}
+
+export interface AgentConnections {
+  mcp_url: string
+  connections: AgentConnection[]
+}
