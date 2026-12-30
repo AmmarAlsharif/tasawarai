@@ -63,7 +63,6 @@ The application is available at `http://localhost:3001`.
 | `STORAGE_BUCKET` | No | `brand-assets` | Storage bucket name |
 | `ADMIN_EMAILS` | No | (empty) | Comma-separated operator emails |
 | `CORS_ORIGINS` | No | `http://localhost:3001,...` | Comma-separated allowed origins (must match the host port you expose) |
-
 | `MCP_ENABLED` | No | `false` | Lets users connect AI agents at `/mcp`. See [Agent access](#agent-access-mcp) |
 | `MCP_PUBLIC_URL` | If `MCP_ENABLED` | — | The exact address Agents connect to: the app's public origin plus `/mcp`, such as `https://app.example.com/mcp` |
 
