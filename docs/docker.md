@@ -64,7 +64,35 @@ The application is available at `http://localhost:3001`.
 | `ADMIN_EMAILS` | No | (empty) | Comma-separated operator emails |
 | `CORS_ORIGINS` | No | `http://localhost:3001,...` | Comma-separated allowed origins (must match the host port you expose) |
 
+| `MCP_ENABLED` | No | `false` | Lets users connect AI agents at `/mcp`. See [Agent access](#agent-access-mcp) |
+| `MCP_PUBLIC_URL` | If `MCP_ENABLED` | — | The exact address Agents connect to: the app's public origin plus `/mcp`, such as `https://app.example.com/mcp` |
+
 **Security**: Never commit runtime secrets to version control. Use environment files or secret management systems.
+
+## Agent access (MCP)
+
+With `MCP_ENABLED=true`, users can connect AI agents such as Claude Code to the app at `MCP_PUBLIC_URL`. It is off by default, and while off `/mcp` answers 404. The backend doesn't start if it is on without a valid `MCP_PUBLIC_URL`.
+
+**Changing `MCP_PUBLIC_URL` makes every user reconnect their Agents.** Sign-ins are issued for that exact address, so use the one users will keep: scheme, host and port must match how Agents reach the app, with no slash after `/mcp`. With `make up` that is `http://localhost:3001/mcp`, with `npm run dev` it is `http://localhost:3000/mcp`.
+
+Before turning it on:
+
+1. Apply the database migrations.
+2. In the Clerk dashboard, set up the OAuth server Agents sign in with:
+   - Client ID Metadata Documents (CIMD) on, open to any compatible client
+   - Dynamic client registration (DCR) off
+   - JWT access tokens on, with the audience included
+   - The consent screen on
+3. Check that `CLERK_ISSUER` has no trailing slash. Agents compare it exactly with what Clerk publishes.
+
+To check it, call `/mcp` without signing in. The answer should be a 401 whose `WWW-Authenticate` header points at the sign-in document, never a redirect to the login page:
+
+```bash
+curl -i -X POST http://localhost:3001/mcp
+curl http://localhost:3001/.well-known/oauth-protected-resource/mcp
+```
+
+The backend fetches an Agent's name from the public address it identifies itself with, once, when it first connects. If outgoing HTTPS is blocked, the Agent is listed under that address's host name instead.
 
 ## Verify
 
@@ -207,6 +235,7 @@ Bunny Magic handles HTTPS termination. The container serves HTTP only.
 - **Backend binding**: `127.0.0.1:8000` (internal-only)
 - **Frontend binding**: `0.0.0.0:3000` (publicly accessible, mapped to host port `3001` by default)
 - **API proxy**: Next.js rewrites `/api/*` to `http://127.0.0.1:8000/*`
+- **Agent access**: Next.js also passes `/mcp` and `/.well-known/oauth-protected-resource` to the backend, skipping Clerk's middleware. Agent tokens are Clerk JWTs of type `at+jwt` whose `aud` is `MCP_PUBLIC_URL`; they are refused everywhere except `/mcp`
 - **Process management**: `tini` as PID 1 + bash entrypoint script
 - **Image size**: ~560MB (Python 3.13 slim + Node.js 20)
 - **No secrets in layers**: Only `NEXT_PUBLIC_*` vars are in image (publishable keys)

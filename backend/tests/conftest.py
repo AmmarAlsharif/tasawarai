@@ -20,8 +20,12 @@ from app.config import settings  # noqa: E402
 from app.core import auth as auth_module  # noqa: E402
 from app.core import supabase as supabase_module  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import agent_connections  # noqa: E402
+from tests.agent_client import AGENT_NAMES, CLAUDE_CODE, AgentClient  # noqa: E402
 from tests.fake_providers import FakeProviders  # noqa: E402
 from tests.fakes import FakeSupabase  # noqa: E402
+
+PUBLIC_MCP_URL = "https://app.example.com/mcp"
 
 
 @pytest.fixture
@@ -45,32 +49,102 @@ def clerk_private_key():
 
 
 @pytest.fixture
-def sign_in(monkeypatch, supabase, clerk_private_key):
-    """Return a function giving a test client signed in as the named User."""
+def clerk_token(monkeypatch, clerk_private_key):
+    """Return a function signing a token as Clerk would, whose key the app then trusts."""
     monkeypatch.setattr(
         auth_module._jwks_client,
         "get_signing_key_from_jwt",
         lambda _token: SimpleNamespace(key=clerk_private_key.public_key()),
     )
 
-    def _sign_in(name: str) -> TestClient:
+    def _sign(claims: dict, typ: str) -> str:
         now = int(time.time())
-        token = jwt.encode(
+        claims = {
+            "iss": settings.CLERK_ISSUER,
+            "iat": now,
+            "nbf": now - 1,
+            "exp": now + 3600,
+            **claims,
+        }
+        return jwt.encode(
+            {name: value for name, value in claims.items() if value is not None},
+            clerk_private_key,
+            algorithm="RS256",
+            headers={"typ": typ},
+        )
+
+    return _sign
+
+
+@pytest.fixture
+def web_token(clerk_token):
+    """Return a function giving the named User's web session token."""
+
+    def _web_token(name: str) -> str:
+        return clerk_token(
             {
                 "sub": f"user_{name}",
                 "email": f"{name}@example.com",
-                "iss": settings.CLERK_ISSUER,
                 "azp": settings.CLERK_AUTHORIZED_PARTIES.split(",")[0].strip(),
-                "iat": now,
-                "nbf": now - 1,
-                "exp": now + 3600,
             },
-            clerk_private_key,
-            algorithm="RS256",
+            typ="JWT",
         )
-        return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+
+    return _web_token
+
+
+@pytest.fixture
+def sign_in(supabase, web_token):
+    """Return a function giving a test client signed in as the named User."""
+
+    def _sign_in(name: str) -> TestClient:
+        return TestClient(app, headers={"Authorization": f"Bearer {web_token(name)}"})
 
     return _sign_in
+
+
+@pytest.fixture
+def agent_token(clerk_token):
+    """Return a function giving the named User's token for an Agent.
+
+    Extra claims replace the usual ones, and None leaves a claim out.
+    """
+
+    def _agent_token(name: str, client_id=CLAUDE_CODE, typ="at+jwt", **claims) -> str:
+        return clerk_token(
+            {
+                "sub": f"user_{name}",
+                "client_id": client_id,
+                "aud": PUBLIC_MCP_URL,
+                "scope": "profile",
+                **claims,
+            },
+            typ=typ,
+        )
+
+    return _agent_token
+
+
+@pytest.fixture
+def mcp_http(monkeypatch, supabase):
+    """The running backend with Agent access turned on."""
+    monkeypatch.setattr(settings, "MCP_ENABLED", True)
+    monkeypatch.setattr(settings, "MCP_PUBLIC_URL", PUBLIC_MCP_URL)
+    monkeypatch.setattr(
+        agent_connections, "fetch_agent_name", lambda client_id: AGENT_NAMES[client_id]
+    )
+    with TestClient(app) as http:
+        yield http
+
+
+@pytest.fixture
+def connect_agent(mcp_http, agent_token):
+    """Return a function giving an Agent that the named User has signed in to."""
+
+    def _connect_agent(name: str, client_id=CLAUDE_CODE) -> AgentClient:
+        return AgentClient(mcp_http, agent_token(name, client_id))
+
+    return _connect_agent
 
 
 @pytest.fixture

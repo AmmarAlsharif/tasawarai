@@ -19,8 +19,10 @@ export default clerkMiddleware(async (auth, req) => {
   if (!isPublic(req)) await auth.protect()
 })
 
+// Agents sign in with their own tokens, which FastAPI checks. Clerk must not even see
+// these paths: it could answer with a redirect, which an Agent can't follow.
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!mcp(?:/|$)|\\.well-known/|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }
