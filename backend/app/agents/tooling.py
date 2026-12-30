@@ -19,10 +19,12 @@ from typing import Any
 from uuid import UUID
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.shared.exceptions import MCPError
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
+from pydantic import ValidationError
 
-from app.agents.links import brand_keys_url, brand_settings_url
+from app.agents.links import account_url, brand_keys_url, brand_settings_url
 from app.services.errors import LogoRequiredError, NoActiveKeyError, ServiceError
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,55 @@ class AgentToolError(Exception):
         self.retryable = retryable
         self.fix_url = fix_url
         super().__init__(message)
+
+
+class SpendingNotAllowedError(AgentToolError):
+    """The Agent Connection has no Spending Permission."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "NO_SPENDING_PERMISSION",
+            "The user hasn't allowed this agent to generate images. "
+            "They can allow it on the Account page.",
+            fix_url=account_url(),
+        )
+
+
+def as_tool_error(refusal: ServiceError, brand_id: UUID | None) -> AgentToolError:
+    """Put a shared rule's refusal the way Agents get it, with the page that fixes it."""
+    fix_page = _BRAND_FIX_PAGES.get(type(refusal))
+    return AgentToolError(
+        refusal.code,
+        refusal.message,
+        fix_url=fix_page(brand_id) if fix_page else None,
+    )
+
+
+class AgentServer(MCPServer):
+    """An MCP server that also reports arguments of the wrong shape as our errors.
+
+    The SDK checks arguments before it runs a tool, so ``agent_tool`` never sees those.
+    """
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await super().call_tool(*args, **kwargs)
+        except UnexpectedToolError:  # a crash, even if its cause is a ValidationError
+            raise
+        except ToolError as exc:
+            if not isinstance(exc.__cause__, ValidationError):
+                raise
+            return _error_result(
+                AgentToolError("VALIDATION_ERROR", _explain(exc.__cause__))
+            )
+
+
+def _explain(invalid: ValidationError) -> str:
+    """Name each bad argument and what is wrong with it."""
+    return "; ".join(
+        f"{'.'.join(map(str, error['loc']))}: {error['msg'].removeprefix('Value error, ')}"
+        for error in invalid.errors()
+    )
 
 
 def agent_tool(server: MCPServer, annotations: ToolAnnotations) -> Callable:
@@ -98,12 +149,7 @@ def _describe(
     if isinstance(exc, AgentToolError):
         return exc
     if isinstance(exc, ServiceError):
-        fix_page = _BRAND_FIX_PAGES.get(type(exc))
-        return AgentToolError(
-            exc.code,
-            exc.message,
-            fix_url=fix_page(arguments["brand_id"]) if fix_page else None,
-        )
+        return as_tool_error(exc, arguments.get("brand_id"))
     logger.exception("Agent tool %s failed", function.__name__)
     # After a crash we can't say whether a change went through, so only reads may be
     # repeated blindly.

@@ -64,6 +64,7 @@ class FakeSupabase:
         self.secrets = {}
         self.storage = FakeStorage()
         self.before_delete = lambda: None
+        self.before_kit_write = lambda: None
         self._now = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     def table(self, name):
@@ -212,10 +213,14 @@ class _FakeQuery:
         return self
 
     def update(self, values):
-        self._run = lambda: [
-            dict(self._db.update_row(self._table, row, values))
-            for row in self._matching()
-        ]
+        def run():
+            self._about_to_write()
+            return [
+                dict(self._db.update_row(self._table, row, values))
+                for row in self._matching()
+            ]
+
+        self._run = run
         return self
 
     def delete(self):
@@ -235,6 +240,7 @@ class _FakeQuery:
         keys = on_conflict.split(",")
 
         def run():
+            self._about_to_write()
             for row in self._db.rows[self._table]:
                 if all(row[key] == values[key] for key in keys):
                     if ignore_duplicates:
@@ -287,6 +293,10 @@ class _FakeQuery:
             # postgrest returns no response object at all when nothing matches.
             return SimpleNamespace(data=rows[0]) if rows else None
         return SimpleNamespace(data=rows)
+
+    def _about_to_write(self):
+        if self._table == "brand_kits":
+            self._db.before_kit_write()
 
     def _matching(self):
         return [
