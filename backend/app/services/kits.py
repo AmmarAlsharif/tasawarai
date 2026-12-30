@@ -1,12 +1,15 @@
 """Brand Kit rules shared by every way into the app."""
 
 from datetime import datetime, timezone
+from typing import Any
 from uuid import UUID
 
 from app.core.supabase import get_service_client
 from app.models.kit import KitAnswers, KitResponse, KitStatusEnum
 from app.services.brands import get_owned_brand
 from app.services.kit_summary import derive_status, derive_summary
+
+_UPDATE_ATTEMPTS = 5
 
 
 def get_kit(brand_id: UUID, user_id: str) -> KitResponse:
@@ -25,64 +28,68 @@ def get_kit(brand_id: UUID, user_id: str) -> KitResponse:
 
 def save_kit(brand_id: UUID, user_id: str, answers: KitAnswers) -> KitResponse:
     """Replace every answer in the Brand Kit with ``answers``."""
-    brand = get_owned_brand(brand_id, user_id)
-    client = get_service_client()
-
-    existing_result = (
-        client.table("brand_kits")
-        .select("status, completed_at")
-        .eq("brand_id", str(brand_id))
-        .maybe_single()
-        .execute()
-    )
-    existing = existing_result.data if existing_result is not None else None
-
-    new_status = derive_status(
-        tagline=answers.tagline,
-        tone=answers.tone.value if answers.tone else None,
-        audience=answers.audience,
-        colors=answers.colors,
-        avoid_words=answers.avoid_words,
-    )
-    summary = derive_summary(
-        brand_name=brand["name"],
-        tagline=answers.tagline,
-        tone=answers.tone.value if answers.tone else None,
-        audience=answers.audience,
-        colors=answers.colors,
-        avoid_words=answers.avoid_words,
-    )
-    now = datetime.now(timezone.utc)
-    if new_status == KitStatusEnum.complete:
-        if (
-            existing
-            and existing.get("status") == KitStatusEnum.complete.value
-            and existing.get("completed_at") is not None
-        ):
-            completed_at = existing["completed_at"]
-        else:
-            completed_at = now.isoformat()
-    else:
-        completed_at = None
-
-    payload = {
-        "brand_id": str(brand_id),
-        "tagline": answers.tagline,
-        "tone": answers.tone.value if answers.tone else None,
-        "audience": answers.audience,
-        "colors": answers.colors,
-        "avoid_words": answers.avoid_words,
-        "summary": summary,
-        "status": new_status.value,
-        "completed_at": completed_at,
-    }
+    before = get_kit(brand_id, user_id)
     result = (
-        client.table("brand_kits")
-        .upsert(payload, on_conflict="brand_id")
+        get_service_client()
+        .table("brand_kits")
+        .upsert(_new_row(before, answers), on_conflict="brand_id")
         .execute()
     )
-    row = result.data[0] if result.data else None
-    return _row_to_response(brand, row)
+    return _saved(before, result.data)
+
+
+def update_kit(
+    brand_id: UUID, user_id: str, changes: dict[str, Any]
+) -> tuple[KitResponse, KitResponse]:
+    """Change only the answers named in ``changes``, and return the Kit before and after.
+
+    None clears an answer, as does an empty list of colors.
+    """
+    for _ in range(_UPDATE_ATTEMPTS):
+        before = get_kit(brand_id, user_id)
+        answers = KitAnswers.model_validate({**before.answers.model_dump(), **changes})
+        rows = _write_if_unchanged(before, _new_row(before, answers))
+        if rows:
+            return before, _saved(before, rows)
+    raise RuntimeError(f"Brand Kit {brand_id} kept changing while being updated")
+
+
+def _write_if_unchanged(before: KitResponse, row: dict) -> list[dict]:
+    """Save the row unless someone else saved the Kit since ``before`` was read.
+
+    Every save writes all the answers, so without this check two updates at once would
+    undo each other. Returns no rows when nothing was saved.
+    """
+    table = get_service_client().table("brand_kits")
+    if before.updated_at is None:
+        query = table.upsert(row, on_conflict="brand_id", ignore_duplicates=True)
+    else:
+        query = (
+            table.update(row)
+            .eq("brand_id", before.brand_id)
+            .eq("updated_at", before.updated_at.isoformat())
+        )
+    return query.execute().data
+
+
+def _new_row(before: KitResponse, answers: KitAnswers) -> dict:
+    values = answers.model_dump(mode="json")
+    status = derive_status(**values)
+    completed_at = None
+    if status == KitStatusEnum.complete:
+        completed_at = before.completed_at or datetime.now(timezone.utc)
+    return {
+        "brand_id": before.brand_id,
+        **values,
+        "summary": derive_summary(brand_name=before.brand_name, **values),
+        "status": status.value,
+        "completed_at": completed_at.isoformat() if completed_at else None,
+    }
+
+
+def _saved(before: KitResponse, rows: list[dict]) -> KitResponse:
+    brand = {"id": before.brand_id, "name": before.brand_name}
+    return _row_to_response(brand, rows[0] if rows else None)
 
 
 def _empty_answers() -> KitAnswers:
