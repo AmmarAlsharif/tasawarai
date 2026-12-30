@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from app.services.presets import PLATFORM_PRESETS
+
 MIGRATIONS = Path(__file__).parents[2] / "supabase" / "migrations"
 
 # What Supabase provides, as far as the migrations need it.
@@ -161,3 +163,9 @@ def test_only_the_backend_may_mark_generations_failed(postgres, role):
         "'fail_lost_generations(uuid)', 'EXECUTE')"
     )
     assert allowed == "f"
+
+
+def test_every_platform_preset_the_app_offers_can_be_stored(postgres):
+    [[stored]] = postgres.run("SELECT enum_range(NULL::platform_preset_t)")
+
+    assert set(PLATFORM_PRESETS) - set(stored.strip("{}").split(",")) == set()
