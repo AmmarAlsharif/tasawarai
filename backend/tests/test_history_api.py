@@ -283,6 +283,65 @@ def test_unfinished_generation_has_no_detail(alice, history_url, add_generation,
     _assert_error(alice.get(f"{history_url}/{row['id']}"), *NOT_FOUND)
 
 
+@pytest.mark.parametrize("status", ["pending", "processing"])
+@pytest.mark.parametrize("read_first", ["list", "detail"])
+def test_generation_unfinished_after_five_minutes_becomes_failed(
+    alice, history_url, supabase, add_generation, status, read_first
+):
+    row = add_generation(status)
+    detail_url = f"{history_url}/{row['id']}"
+    supabase.pass_time(minutes=5)
+
+    if read_first == "list":
+        items = _list(alice, history_url)["items"]
+        detail = alice.get(detail_url).json()
+    else:
+        detail = alice.get(detail_url).json()
+        items = _list(alice, history_url, status="failed")["items"]
+
+    assert [(i["id"], i["status"]) for i in items] == [(row["id"], "failed")]
+    assert "You may have been charged" in items[0]["error_message"]
+    assert detail["status"] == "failed"
+    assert detail["error_code"] == "LOST"
+    assert detail["error_message"] == items[0]["error_message"]
+    assert detail["completed_at"] is not None
+    assert detail["image_url"] is None
+
+
+def test_generation_unfinished_for_less_than_five_minutes_is_left_alone(
+    alice, history_url, supabase, add_generation
+):
+    row = add_generation("processing")
+    supabase.pass_time(minutes=4, seconds=50)
+
+    assert _list(alice, history_url)["items"] == []
+    _assert_error(alice.get(f"{history_url}/{row['id']}"), *NOT_FOUND)
+    assert row["status"] == "processing"
+
+
+def test_successful_generation_without_a_completion_time_has_no_filename(
+    alice, history_url, add_generation
+):
+    row = add_generation()
+    row["completed_at"] = None
+
+    detail = alice.get(f"{history_url}/{row['id']}").json()
+
+    assert detail["image_url"] is not None
+    assert detail["download_filename"] is None
+
+
+def test_successful_generation_without_an_image_path_has_no_image_url(
+    alice, history_url, add_generation
+):
+    row = add_generation()
+    row["image_path"] = None
+
+    detail = alice.get(f"{history_url}/{row['id']}").json()
+
+    assert detail["image_url"] is None
+
+
 def test_generation_of_another_brand_looks_nonexistent(
     alice, history_url, supabase, add_generation
 ):

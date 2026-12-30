@@ -291,6 +291,16 @@ async def run_generation(
         raise GenerationCrashedError from e
 
 
+def fail_lost_generations(user_id: str) -> None:
+    """Mark the User's Generations still unfinished after 5 minutes as failed.
+
+    Call this before reading Generations: nothing else notices the ones that a
+    restart cut short. The rule itself is a database function, so that database
+    steps can apply it too.
+    """
+    get_service_client().rpc("fail_lost_generations", {"p_user_id": user_id}).execute()
+
+
 def list_generations(
     brand_id: UUID,
     user_id: str,
@@ -306,6 +316,7 @@ def list_generations(
     if status is not None and status not in _VALID_HISTORY_STATUSES:
         raise InvalidHistoryQueryError(f"Invalid status filter: {status}")
 
+    fail_lost_generations(user_id)
     client = get_service_client()
     query = (
         client.table("generations")
@@ -358,10 +369,11 @@ def get_finished_generation(
     brand_id: UUID, user_id: str, generation_id: UUID
 ) -> GenerationDetailResponse:
     brand = get_owned_brand(brand_id, user_id)
+    fail_lost_generations(user_id)
     row = find_generation(brand_id, generation_id)
 
     # History exposes only terminal generations. A non-terminal row (pending/
-    # processing — e.g. an in-flight run or one left stuck by a crash) would fail
+    # processing, so still under way) would fail
     # GenerationDetailResponse's status enum, so treat it as not-found here.
     if row["status"] not in ("succeeded", "failed"):
         raise GenerationNotFoundError
@@ -376,7 +388,8 @@ def get_finished_generation(
 def find_generation(brand_id: UUID, generation_id: UUID) -> dict:
     """Return the Generation's row, finished or not.
 
-    Doesn't check who owns the Brand: call ``get_owned_brand`` first.
+    Doesn't check who owns the Brand: call ``get_owned_brand`` first. To report
+    its status, call ``fail_lost_generations`` first too.
     """
     result = (
         get_service_client()
