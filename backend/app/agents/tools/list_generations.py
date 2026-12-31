@@ -22,7 +22,8 @@ def register(server: MCPServer) -> None:
 
         Includes unfinished and failed ones, so this finds a Generation whose id you
         lost. Prompts are shortened; get_generation has the full one. For the next page,
-        pass next_cursor as cursor; it is null on the last page.
+        pass next_cursor as cursor; it is null on the last page. Before trying a failed
+        one again, check it with get_generation: the user may have been charged.
         """
         page, next_cursor = generations.list_all_generations(
             brand_id, current_connection().user_id, cursor
