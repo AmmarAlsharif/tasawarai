@@ -7,9 +7,13 @@ WATERMARK_OPACITY = 0.70
 WATERMARK_MARGIN_PX = 20
 
 
-def apply_watermark(image_bytes: bytes, logo_bytes: bytes) -> bytes:
+def read_logo(logo_bytes: bytes) -> Image.Image:
+    """Decode the whole logo. Raises some exception of Pillow's if that can't be done."""
+    return Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+
+
+def apply_watermark(image_bytes: bytes, logo: Image.Image) -> bytes:
     base = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
-    logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
 
     max_logo_w = max(1, round(base.width * WATERMARK_SCALE))
     max_logo_h = max(1, base.height - (2 * WATERMARK_MARGIN_PX))

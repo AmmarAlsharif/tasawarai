@@ -308,6 +308,7 @@ def test_a_failed_generation_says_why(agent, brand, add_generation):
     [
         ("INVALID_KEY", False, "keys"),
         ("LOGO_REQUIRED", False, "settings"),
+        ("LOGO_UNREADABLE", False, "settings"),
         ("CONTENT_POLICY", False, None),
         ("BILLING_REQUIRED", False, None),
         ("MODEL_UNAVAILABLE", False, None),
@@ -332,13 +333,41 @@ def test_a_failed_generation_says_whether_to_retry_and_where_to_fix_it(
     assert (generation["retryable"], generation["fix_url"]) == (retryable, fix_url)
 
 
+@pytest.mark.parametrize(
+    "code, may_have_been_charged",
+    [
+        ("TIMEOUT", True),
+        ("NETWORK", True),
+        ("EMPTY_RESPONSE", True),
+        ("PROVIDER_SERVER_ERROR", True),
+        ("LOST", True),
+        ("INTERNAL_ERROR", True),
+        # The Provider clearly refused, or was never asked.
+        ("RATE_LIMITED", False),
+        ("INVALID_KEY", False),
+        ("CONTENT_POLICY", False),
+        ("LOGO_REQUIRED", False),
+    ],
+)
+def test_a_failed_generation_says_whether_it_may_have_been_charged(
+    agent, brand, add_generation, code, may_have_been_charged
+):
+    """Whatever its message says: older ones were stored without a warning."""
+    row = add_generation("failed", error_code=code, error_message="Please try again.")
+
+    generation, _ = _get(agent, brand, row["id"])
+
+    assert generation["may_have_been_charged"] is may_have_been_charged
+
+
 @pytest.mark.parametrize("status", ["pending", "succeeded"])
-def test_a_generation_that_did_not_fail_has_nothing_to_retry_or_fix(
+def test_a_generation_that_did_not_fail_has_nothing_to_say_about_failing(
     agent, brand, add_generation, status
 ):
     generation, _ = _get(agent, brand, add_generation(status)["id"])
 
     assert (generation["retryable"], generation["fix_url"]) == (None, None)
+    assert generation["may_have_been_charged"] is None
 
 
 def test_a_finished_generation_has_a_small_preview_and_the_public_link(

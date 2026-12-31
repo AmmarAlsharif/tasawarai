@@ -20,6 +20,7 @@ from app.services.errors import (
     GenerationNotFoundError,
     InvalidHistoryQueryError,
     LogoRequiredError,
+    LogoUnreadableError,
     NoActiveKeyError,
     ProviderFailedError,
     ServiceError,
@@ -36,6 +37,7 @@ _SERVICE_ERROR_STATUS: dict[type[ServiceError], int] = {
     GenerationNotFoundError: 404,
     InvalidHistoryQueryError: 400,
     LogoRequiredError: 400,
+    LogoUnreadableError: 400,
     NoActiveKeyError: 400,
     ProviderFailedError: 502,
 }

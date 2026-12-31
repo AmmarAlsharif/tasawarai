@@ -28,6 +28,7 @@ def brand_settings_url(brand_id: UUID | str) -> str:
 _BRAND_FIX_PAGES = {
     "INVALID_KEY": brand_keys_url,
     "LOGO_REQUIRED": brand_settings_url,
+    "LOGO_UNREADABLE": brand_settings_url,
     "NO_ACTIVE_KEY": brand_keys_url,
 }
 

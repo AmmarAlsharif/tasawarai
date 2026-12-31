@@ -63,6 +63,16 @@ class LogoRequiredError(ServiceError):
     )
 
 
+class LogoUnreadableError(ServiceError):
+    """The logo's file exists but isn't an image we can open."""
+
+    code = "LOGO_UNREADABLE"
+    message = (
+        "This brand's logo file can't be read. "
+        "Please upload the logo again on the Settings page."
+    )
+
+
 class NoActiveKeyError(ServiceError):
     code = "NO_ACTIVE_KEY"
 

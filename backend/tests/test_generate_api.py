@@ -433,6 +433,26 @@ def test_a_logo_whose_file_is_gone_fails_before_the_provider_is_asked(
 
 
 @pytest.mark.usefixtures("logo")
+@pytest.mark.parametrize("kept", [0, 60], ids=["not an image", "cut short"])
+def test_a_logo_that_cannot_be_read_fails_before_the_provider_is_asked(
+    alice, brand, supabase, providers, kept
+):
+    [path] = supabase.storage.files
+    supabase.storage.files[path] = supabase.storage.files[path][:kept] or b"nonsense"
+
+    response = _generate(alice, brand, logo_mode="watermark")
+
+    unreadable = (
+        "LOGO_UNREADABLE",
+        "This brand's logo file can't be read. "
+        "Please upload the logo again on the Settings page.",
+    )
+    assert_error(response, 400, *unreadable)
+    _assert_failed_in_history(alice, brand, *unreadable)
+    assert providers.requests == []
+
+
+@pytest.mark.usefixtures("logo")
 def test_a_logo_deleted_while_the_provider_works_is_still_stamped(
     alice, brand, supabase, providers
 ):
@@ -552,6 +572,24 @@ def test_success_during_a_deletion_leaves_nothing_behind(
     _generate(alice, brand)
 
     assert supabase.rows["generations"] == []
+    assert supabase.storage.files == {}
+
+
+def test_deleting_a_brand_with_very_many_generations_leaves_no_image(
+    alice, brand, supabase
+):
+    for number in range(2100):
+        failed = number % 2 == 0
+        row = supabase.insert_row(
+            "generations",
+            {"brand_id": brand["id"], "status": "failed" if failed else "succeeded"},
+        )
+        path = f"brands/{brand['id']}/generations/{row['id']}.png"
+        supabase.storage.files[path] = b"png"
+        row["image_path"] = None if failed else path
+
+    _delete_brand(alice, brand, supabase)
+
     assert supabase.storage.files == {}
 
 

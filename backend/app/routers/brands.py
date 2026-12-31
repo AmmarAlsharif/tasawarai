@@ -18,9 +18,12 @@ from app.models.brand import (
     UpdateBrandRequest,
 )
 from app.services import brands
-from app.services.generations import generation_image_path
+from app.services.generations import generation_image_path, iter_generations_of_brand
 
 logger = logging.getLogger(__name__)
+
+# Supabase Storage removes at most 1000 files per request.
+_REMOVE_BATCH = 1000
 
 router = APIRouter(prefix="/brands", tags=["brands"])
 
@@ -72,19 +75,8 @@ async def delete_brand(
     client = get_service_client()
 
     # Step 1: Delete generation images from storage
-    gen_result = (
-        client.table("generations")
-        .select("id, status, image_path")
-        .eq("brand_id", str(brand_id))
-        .execute()
-    )
-    for gen in gen_result.data:
-        if not gen["image_path"]:
-            continue
-        try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([gen["image_path"]])
-        except Exception as e:
-            logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}")
+    generations = list(iter_generations_of_brand(brand_id))
+    _remove_images([gen["image_path"] for gen in generations if gen["image_path"]])
 
     # Step 2: Delete brand logo from storage
     if brand.get("logo_path"):
@@ -111,16 +103,24 @@ async def delete_brand(
 
     # Step 5: Remove images stored by generations that finished during the steps above,
     # or left behind by failed ones whose run was cut short
-    leftovers = [
-        generation_image_path(brand_id, gen["id"])
-        for gen in gen_result.data
-        if gen["status"] != "succeeded"
-    ]
-    if leftovers:
+    _remove_images(
+        [
+            generation_image_path(brand_id, gen["id"])
+            for gen in generations
+            if gen["status"] != "succeeded"
+        ]
+    )
+
+
+def _remove_images(paths: list[str]) -> None:
+    """Remove the files from storage, logging the ones that can't be."""
+    bucket = get_service_client().storage.from_(settings.STORAGE_BUCKET)
+    for start in range(0, len(paths), _REMOVE_BATCH):
+        batch = paths[start : start + _REMOVE_BATCH]
         try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove(leftovers)
+            bucket.remove(batch)
         except Exception as e:
-            logger.warning(f"Failed to delete leftover images of brand {brand_id}: {e}")
+            logger.warning(f"Failed to delete generation images {batch}: {e}")
 
 
 @router.post("/{brand_id}/logo", response_model=LogoUploadResponse)

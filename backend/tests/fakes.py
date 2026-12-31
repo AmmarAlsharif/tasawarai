@@ -9,6 +9,8 @@ from uuid import uuid4
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageApiError
 
+# What PostgREST returns at most, without saying so (max_rows in supabase/config.toml).
+MAX_ROWS = 1000
 UNFINISHED = ("pending", "processing")
 
 
@@ -276,7 +278,7 @@ class _FakeQuery:
             rows = self._matching()
             for column, desc in reversed(self._orders):
                 rows = sorted(rows, key=lambda r: r[column], reverse=desc)
-            rows = rows[: self._limit]
+            rows = rows[: self._limit][:MAX_ROWS]
             if columns == "*":
                 return [dict(row) for row in rows]
             if columns == "*, agent_connections(name)":
@@ -342,6 +344,10 @@ class _FakeQuery:
 
     def eq(self, column, value):
         self._filters.append(lambda row: row[column] == value)
+        return self
+
+    def gt(self, column, value):
+        self._filters.append(lambda row: row[column] > value)
         return self
 
     def is_(self, column, value):
