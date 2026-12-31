@@ -11,11 +11,14 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
+from app.core import supabase as supabase_module
+from app.services.kits import update_kit
 from app.services.presets import PLATFORM_PRESETS
+from tests.rest_on_postgres import rest_client
 
 MIGRATIONS = Path(__file__).parents[2] / "supabase" / "migrations"
 
@@ -182,6 +185,86 @@ def test_every_platform_preset_the_app_offers_can_be_stored(postgres):
     [[stored]] = postgres.run("SELECT enum_range(NULL::platform_preset_t)")
 
     assert set(PLATFORM_PRESETS) - set(stored.strip("{}").split(",")) == set()
+
+
+# --- Updating a Brand Kit only if it is unchanged ---
+
+
+@pytest.fixture
+def before_kit_write(postgres, monkeypatch):
+    """Runs the Brand Kit code on Postgres. Put a function in the list to run it once,
+    just before the next write."""
+    actions = []
+    client = rest_client(postgres, lambda: actions.pop()() if actions else None)
+    monkeypatch.setattr(supabase_module, "create_client", lambda *_a, **_kw: client)
+    supabase_module.get_service_client.cache_clear()
+    yield actions
+    supabase_module.get_service_client.cache_clear()
+
+
+def _update_kit(**changes):
+    _before, after = update_kit(UUID(ALICE), ALICE, changes)
+    return after.answers
+
+
+def test_an_unchanged_kit_is_updated_whatever_its_time_looks_like(
+    postgres, before_kit_write
+):
+    """The time is compared exactly, after a trip through JSON, Python and a URL."""
+    for time_saved in ("00:00:00", "00:00:00.1", "00:00:00.123450", "00:00:00.000001"):
+        postgres.run(
+            f"""
+            DELETE FROM brand_kits;
+            INSERT INTO brand_kits (brand_id, avoid_words, updated_at)
+              VALUES ('{ALICE}', 'cheap', '2026-01-01 {time_saved}+00');
+            """
+        )
+
+        answers = _update_kit(tagline="Rise")
+
+        assert (answers.avoid_words, answers.tagline) == ("cheap", "Rise")
+
+
+@pytest.mark.parametrize("already_started", [True, False])
+def test_a_kit_saved_since_it_was_read_is_not_overwritten(
+    postgres, before_kit_write, already_started
+):
+    if already_started:
+        _update_kit(avoid_words="cheap")
+    before_kit_write.append(
+        lambda: postgres.run(
+            f"""
+            INSERT INTO brand_kits (brand_id, tone) VALUES ('{ALICE}', 'formal')
+              ON CONFLICT (brand_id) DO UPDATE SET tone = 'formal';
+            """
+        )
+    )
+
+    answers = _update_kit(tagline="Rise")
+
+    assert (answers.tone, answers.tagline) == ("formal", "Rise")
+    assert postgres.run("SELECT tone, tagline FROM brand_kits") == [["formal", "Rise"]]
+
+
+def test_a_kit_being_saved_at_the_same_moment_is_not_overwritten(
+    postgres, before_kit_write
+):
+    """The update arrives while the other one isn't committed yet, so it has to wait."""
+    _update_kit(avoid_words="cheap")
+    with ThreadPoolExecutor(1) as pool:
+
+        def start_saving():
+            pool.submit(
+                postgres.run,
+                "BEGIN; UPDATE brand_kits SET tone = 'formal'; "
+                "SELECT pg_sleep(2); COMMIT;",
+            )
+            _wait_until_sleeping(postgres)
+
+        before_kit_write.append(start_saving)
+        answers = _update_kit(tagline="Rise")
+
+    assert (answers.tone, answers.tagline) == ("formal", "Rise")
 
 
 # --- Starting a Generation for an Agent ---
