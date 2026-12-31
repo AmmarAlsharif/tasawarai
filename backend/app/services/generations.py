@@ -9,11 +9,13 @@ import base64
 import json
 import logging
 from binascii import Error as BinasciiError
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
+from PIL import Image
 from starlette.concurrency import run_in_threadpool
 from storage3.exceptions import StorageException
 
@@ -40,6 +42,7 @@ from app.services.errors import (
     GenerationNotFoundError,
     InvalidHistoryQueryError,
     LogoRequiredError,
+    LogoUnreadableError,
     NoActiveKeyError,
     ProviderFailedError,
     ServiceError,
@@ -57,7 +60,7 @@ from app.services.prompt_composer import BrandContext, build_platform_context, c
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
 from app.services.providers.openai_image import openai_generate
-from app.services.watermark import apply_watermark
+from app.services.watermark import apply_watermark, read_logo
 
 logger = logging.getLogger(__name__)
 
@@ -286,9 +289,9 @@ async def run_generation(
     """Make the image and store the outcome.
 
     A failure is stored on the Generation, then raised as ProviderFailedError,
-    LogoRequiredError or GenerationCrashedError. If the Generation was marked failed or deleted
-    meanwhile, the outcome is dropped, and that failure or a
-    GenerationNotFoundError is raised.
+    LogoRequiredError, LogoUnreadableError or GenerationCrashedError. If the
+    Generation was marked failed or deleted meanwhile, the outcome is dropped, and
+    that failure or a GenerationNotFoundError is raised.
 
     Database, storage and image work runs on worker threads, because other requests
     share the event loop. Not with asyncio.to_thread: slow Gemini calls can fill up
@@ -320,7 +323,7 @@ async def run_generation(
         )
         return build_response(row, brand["name"])
 
-    except LogoRequiredError as e:
+    except (LogoRequiredError, LogoUnreadableError) as e:
         await run_in_threadpool(_mark_failed, generation_id, e.code, e.message)
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
@@ -365,7 +368,7 @@ async def run_generation(
 
 def _begin_run(
     checked: CheckedGeneration, generation_id: UUID
-) -> tuple[str, str, bytes | None]:
+) -> tuple[str, str, Image.Image | None]:
     """Mark the Generation as processing and gather what the run needs.
 
     Returns the full prompt, the Provider Key and the logo to stamp on, if any.
@@ -398,14 +401,18 @@ def _begin_run(
     return prompt, api_key, logo
 
 
-def _load_logo(brand: dict) -> bytes:
+def _load_logo(brand: dict) -> Image.Image:
     bucket = get_service_client().storage.from_(settings.STORAGE_BUCKET)
     try:
-        return bucket.download(brand["logo_path"])
+        content = bucket.download(brand["logo_path"])
     except StorageException as exc:
         if is_missing_file_error(exc):
             raise LogoRequiredError from exc
         raise
+    try:
+        return read_logo(content)
+    except Exception as exc:  # Pillow raises many kinds for a broken file
+        raise LogoUnreadableError from exc
 
 
 async def _ask_provider(
@@ -456,7 +463,7 @@ def _store_result(
     checked: CheckedGeneration,
     generation_id: UUID,
     result: ProviderResult,
-    logo: bytes | None,
+    logo: Image.Image | None,
 ) -> dict:
     """Finish the image, store it, and return the succeeded Generation's row."""
     request = checked.request
@@ -641,6 +648,28 @@ def find_generation(brand_id: UUID, generation_id: UUID) -> dict:
     if result is None or result.data is None:
         raise GenerationNotFoundError
     return result.data
+
+
+def iter_generations_of_brand(brand_id: UUID) -> Iterator[dict]:
+    """Yield the id, status and image_path of every Generation, however many.
+
+    Doesn't check who owns the Brand: call ``get_owned_brand`` first.
+    """
+    last_id = "00000000-0000-0000-0000-000000000000"
+    # Until a page is empty, not just short: the server may return fewer rows than asked.
+    while rows := (
+        get_service_client()
+        .table("generations")
+        .select("id, status, image_path")
+        .eq("brand_id", str(brand_id))
+        .gt("id", last_id)
+        .order("id")
+        .limit(1000)
+        .execute()
+        .data
+    ):
+        yield from rows
+        last_id = rows[-1]["id"]
 
 
 def generation_image_path(brand_id: UUID | str, generation_id: UUID | str) -> str:
