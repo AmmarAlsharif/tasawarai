@@ -6,8 +6,10 @@ Clerk signs users in and issues agent tokens, but we keep our own record of each
 
 - **Clerk scopes and consent only.** Less to build, but users could not see or cut off their agents from our app.
 - **Letting a fresh sign-in restore a disconnected agent.** Rejected because we can't reliably tell a new sign-in from a token issued before the disconnect. Only the user, in the web app, can allow it again.
+- **Opaque tokens checked with Clerk on each request.** Revoking in Clerk would take effect at once, but every request would depend on a call to Clerk. Rejected because disconnecting in our app already cuts an agent off at once.
 
 ## Consequences
 
-- Agent tokens are opaque and are checked with Clerk on each request, so agents stop working if Clerk is down.
+- Agent tokens are JWTs that the backend verifies itself, using Clerk's public signing keys. Disconnecting still takes effect on the next request, because the Agent Connection is checked every time.
+- Access revoked only in Clerk, such as by banning a user there, lasts until the agent's current token expires.
 - The same agent app on two computers may count as one Agent Connection.
