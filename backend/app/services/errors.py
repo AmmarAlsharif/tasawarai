@@ -2,11 +2,13 @@ class ServiceError(Exception):
     """A request the shared rules refuse, whoever is asking.
 
     ``code`` and ``message`` are safe to show. How to deliver them (an HTTP
-    status, a tool error) is up to the caller.
+    status, a tool error) is up to the caller. ``retryable`` says whether the same
+    request can succeed later without anyone fixing something.
     """
 
     code: str
     message: str
+    retryable: bool = False
 
     def __init__(self) -> None:
         super().__init__(self.message)
@@ -31,6 +33,14 @@ class AgentDisconnectedError(ServiceError):
 
     code = "AGENT_DISCONNECTED"
     message = "This agent is disconnected. Allow it again first."
+
+
+class BrandKitBusyError(ServiceError):
+    """Others kept saving the Brand Kit while it was being updated."""
+
+    code = "BRAND_KIT_BUSY"
+    message = "This Brand Kit is being changed by someone else, so nothing was saved. Try again."
+    retryable = True
 
 
 class BrandNotFoundError(ServiceError):
@@ -78,6 +88,14 @@ class GenerationCrashedError(ServiceError):
 
     code = "INTERNAL_ERROR"
     message = "Something went wrong. Please try again."
+
+    def __init__(self, provider_was_asked: bool = False) -> None:
+        if provider_was_asked:
+            self.message = (
+                "Something went wrong on our side. "
+                "You may have been charged by the provider."
+            )
+        super().__init__()
 
 
 class GenerationNotFoundError(ServiceError):

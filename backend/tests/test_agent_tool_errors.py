@@ -18,6 +18,7 @@ from app.services.errors import (
 BRAND_ID = "11111111-1111-4111-8111-111111111111"
 READ = ToolAnnotations(read_only_hint=True)
 WRITE = ToolAnnotations(read_only_hint=False)
+REPEATABLE_WRITE = ToolAnnotations(read_only_hint=False, idempotent_hint=True)
 
 
 class Done(BaseModel):
@@ -26,16 +27,12 @@ class Done(BaseModel):
 
 @pytest.fixture
 def agent_calling(monkeypatch, request):
-    """Return a function giving an Agent connected to a server whose tools fail as told."""
+    """Return a function giving an Agent connected to a server whose tool fails as told."""
 
     def _agent_calling(error, annotations=READ):
         def register(server):
             @agent_tool(server, annotations)
-            def blocking(brand_id: UUID) -> Done:
-                raise error
-
-            @agent_tool(server, annotations)
-            async def on_the_loop(brand_id: UUID) -> Done:
+            def failing(brand_id: UUID) -> Done:
                 raise error
 
         monkeypatch.setattr(server_module, "register_tools", register)
@@ -44,7 +41,6 @@ def agent_calling(monkeypatch, request):
     return _agent_calling
 
 
-@pytest.mark.parametrize("tool", ["blocking", "on_the_loop"])
 @pytest.mark.parametrize(
     "error, code, fix_url",
     [
@@ -63,9 +59,9 @@ def agent_calling(monkeypatch, request):
     ],
 )
 def test_a_shared_rules_refusal_links_to_the_page_that_fixes_it(
-    agent_calling, tool, error, code, fix_url
+    agent_calling, error, code, fix_url
 ):
-    reported = agent_calling(error).call_error(tool, brand_id=BRAND_ID)
+    reported = agent_calling(error).call_error("failing", brand_id=BRAND_ID)
 
     assert reported.code == code
     assert reported.message == error.message
@@ -78,7 +74,7 @@ def test_a_tool_can_report_its_own_refusal(agent_calling):
         "BUSY", "Try again in a minute.", retryable=True, fix_url="https://x.example/y"
     )
 
-    reported = agent_calling(error).call_error("blocking", brand_id=BRAND_ID)
+    reported = agent_calling(error).call_error("failing", brand_id=BRAND_ID)
 
     assert vars(reported) == {
         "code": "BUSY",
@@ -88,13 +84,17 @@ def test_a_tool_can_report_its_own_refusal(agent_calling):
     }
 
 
-@pytest.mark.parametrize("annotations, retryable", [(READ, True), (WRITE, False)])
+@pytest.mark.parametrize(
+    "annotations, retryable",
+    [(READ, True), (WRITE, False), (REPEATABLE_WRITE, True)],
+    ids=["read", "write", "repeatable write"],
+)
 def test_a_crash_is_logged_and_its_details_kept_from_the_agent(
     agent_calling, caplog, annotations, retryable
 ):
     agent = agent_calling(RuntimeError("secret detail"), annotations)
 
-    reported = agent.call_error("blocking", brand_id=BRAND_ID)
+    reported = agent.call_error("failing", brand_id=BRAND_ID)
 
     assert reported.code == "INTERNAL_ERROR"
     assert "secret detail" not in reported.message

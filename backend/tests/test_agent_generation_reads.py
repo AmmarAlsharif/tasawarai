@@ -72,7 +72,7 @@ def _available(options):
 def test_a_new_brand_reports_everything_blocking_it_and_where_to_fix_it(agent, brand):
     options = _options(agent, brand)
 
-    assert options["can_generate"] is False
+    assert options["ready_to_generate"] is False
     assert _available(options["providers"]) == []
     assert _available(options["logo_modes"]) == ["none", "prompt"]
     page = "https://app.example.com"
@@ -94,7 +94,7 @@ def test_nothing_blocks_a_brand_that_is_ready(
 
     options = _options(agent, brand)
 
-    assert options["can_generate"] is True
+    assert options["ready_to_generate"] is True
     assert options["blocks"] == []
     assert _available(options["providers"]) == ["openai", "gemini"]
     assert _available(options["logo_modes"]) == ["none", "prompt", "watermark", "both"]
@@ -106,7 +106,7 @@ def test_one_active_key_is_enough_to_generate(agent, brand, allow_spending, add_
 
     options = _options(agent, brand)
 
-    assert options["can_generate"] is True
+    assert options["ready_to_generate"] is True
     assert _available(options["providers"]) == ["gemini"]
 
 
@@ -115,7 +115,7 @@ def test_a_key_does_not_help_without_spending_permission(agent, brand, add_key):
 
     options = _options(agent, brand)
 
-    assert options["can_generate"] is False
+    assert options["ready_to_generate"] is False
     assert _available(options["providers"]) == ["openai"]
 
 
@@ -303,6 +303,44 @@ def test_a_failed_generation_says_why(agent, brand, add_generation):
     assert images == []
 
 
+@pytest.mark.parametrize(
+    "code, retryable, page",
+    [
+        ("INVALID_KEY", False, "keys"),
+        ("LOGO_REQUIRED", False, "settings"),
+        ("CONTENT_POLICY", False, None),
+        ("BILLING_REQUIRED", False, None),
+        ("MODEL_UNAVAILABLE", False, None),
+        ("PROVIDER_CLIENT_ERROR", False, None),
+        ("RATE_LIMITED", True, None),
+        ("TIMEOUT", True, None),
+        ("NETWORK", True, None),
+        ("EMPTY_RESPONSE", True, None),
+        ("PROVIDER_SERVER_ERROR", True, None),
+        ("LOST", True, None),
+        ("INTERNAL_ERROR", True, None),
+    ],
+)
+def test_a_failed_generation_says_whether_to_retry_and_where_to_fix_it(
+    agent, brand, add_generation, code, retryable, page
+):
+    row = add_generation("failed", error_code=code, error_message="It failed.")
+
+    generation, _ = _get(agent, brand, row["id"])
+
+    fix_url = f"https://app.example.com/{brand['id']}/{page}" if page else None
+    assert (generation["retryable"], generation["fix_url"]) == (retryable, fix_url)
+
+
+@pytest.mark.parametrize("status", ["pending", "succeeded"])
+def test_a_generation_that_did_not_fail_has_nothing_to_retry_or_fix(
+    agent, brand, add_generation, status
+):
+    generation, _ = _get(agent, brand, add_generation(status)["id"])
+
+    assert (generation["retryable"], generation["fix_url"]) == (None, None)
+
+
 def test_a_finished_generation_has_a_small_preview_and_the_public_link(
     agent, brand, finished
 ):
@@ -339,6 +377,20 @@ def test_a_finished_generation_is_still_returned_when_its_preview_cannot_be_made
     generation, images = _get(agent, brand, finished["id"])
 
     assert generation["image_url"] == finished["image_url"]
+    assert images == []
+
+
+def test_an_image_far_bigger_than_any_platform_preset_is_not_previewed(
+    agent, brand, finished, supabase
+):
+    huge = io.BytesIO()
+    Image.new("1", (6000, 6000)).save(huge, format="PNG")
+    [path] = supabase.storage.files
+    supabase.storage.files[path] = huge.getvalue()
+
+    generation, images = _get(agent, brand, finished["id"])
+
+    assert generation["status"] == "succeeded"
     assert images == []
 
 

@@ -10,7 +10,6 @@ Agent gets the same shape, as JSON text in a tool result marked as an error:
 where the User can fix the problem, or null.
 """
 
-import inspect
 import json
 import logging
 from collections.abc import Callable
@@ -24,16 +23,10 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError
 
-from app.agents.links import account_url, brand_keys_url, brand_settings_url
-from app.services.errors import LogoRequiredError, NoActiveKeyError, ServiceError
+from app.agents.links import account_url, brand_fix_url
+from app.services.errors import ServiceError
 
 logger = logging.getLogger(__name__)
-
-# Where the User fixes a refusal that is about the Brand in the call's ``brand_id``.
-_BRAND_FIX_PAGES: dict[type[ServiceError], Callable[[UUID], str]] = {
-    LogoRequiredError: brand_settings_url,
-    NoActiveKeyError: brand_keys_url,
-}
 
 
 class AgentToolError(Exception):
@@ -68,11 +61,11 @@ class SpendingNotAllowedError(AgentToolError):
 
 def as_tool_error(refusal: ServiceError, brand_id: UUID | None) -> AgentToolError:
     """Put a shared rule's refusal the way Agents get it, with the page that fixes it."""
-    fix_page = _BRAND_FIX_PAGES.get(type(refusal))
     return AgentToolError(
         refusal.code,
         refusal.message,
-        fix_url=fix_page(brand_id) if fix_page else None,
+        retryable=refusal.retryable,
+        fix_url=brand_fix_url(refusal.code, brand_id),
     )
 
 
@@ -107,35 +100,19 @@ def agent_tool(server: MCPServer, annotations: ToolAnnotations) -> Callable:
     """Register a function as a tool, turning what it raises into an error result.
 
     Like ``server.tool``: the name, docstring and type hints describe the tool to the
-    Agent. A plain function runs on a worker thread, so it may block; an async one runs
-    on the event loop and must not.
+    Agent. It must be a plain function, not an async one. It runs on a worker thread, so
+    it may block.
     """
 
     def register(function: Callable) -> Callable:
-        def failed(exc: Exception, arguments: dict) -> CallToolResult:
-            return _error_result(_describe(exc, function, annotations, arguments))
-
-        if inspect.iscoroutinefunction(function):
-
-            @wraps(function)
-            async def tool(**arguments: Any) -> Any:
-                try:
-                    return await function(**arguments)
-                except MCPError:  # the SDK's own way to answer with a protocol error
-                    raise
-                except Exception as exc:
-                    return failed(exc, arguments)
-
-        else:
-
-            @wraps(function)
-            def tool(**arguments: Any) -> Any:
-                try:
-                    return function(**arguments)
-                except MCPError:
-                    raise
-                except Exception as exc:
-                    return failed(exc, arguments)
+        @wraps(function)
+        def tool(**arguments: Any) -> Any:
+            try:
+                return function(**arguments)
+            except MCPError:  # the SDK's own way to answer with a protocol error
+                raise
+            except Exception as exc:
+                return _error_result(_describe(exc, function, annotations, arguments))
 
         server.tool(annotations=annotations)(tool)
         return tool
@@ -151,17 +128,23 @@ def _describe(
     if isinstance(exc, ServiceError):
         return as_tool_error(exc, arguments.get("brand_id"))
     logger.exception("Agent tool %s failed", function.__name__)
-    # After a crash we can't say whether a change went through, so only reads may be
-    # repeated blindly.
+    message = "Something went wrong on our side."
+    if "request_id" in arguments:
+        message += (
+            " To try again, repeat the call with the same request_id and details, so "
+            "that nothing is made or charged twice."
+        )
+    # After a crash we can't say whether a change went through, so only calls that do no
+    # harm when repeated may be.
     return AgentToolError(
         "INTERNAL_ERROR",
-        "Something went wrong on our side.",
-        retryable=bool(annotations.read_only_hint),
+        message,
+        retryable=bool(annotations.read_only_hint or annotations.idempotent_hint),
     )
 
 
 def _error_result(error: AgentToolError) -> CallToolResult:
-    # Only as text: some clients check structured content against the tool's output
+    # Only as text: some Agents check structured content against the tool's output
     # schema even when the result is an error, and would hide this one.
     body = {
         "code": error.code,

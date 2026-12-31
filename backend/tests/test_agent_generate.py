@@ -9,6 +9,9 @@ import pytest
 from app.config import settings
 from tests.agent_client import CODEX
 
+# No test may reach a real Provider.
+pytestmark = pytest.mark.usefixtures("providers")
+
 ACCOUNT_PAGE = "https://app.example.com/account"
 REQUEST = {
     "prompt": "A cup of coffee",
@@ -17,11 +20,6 @@ REQUEST = {
     "logo_mode": "none",
     "request_id": "coffee-1",
 }
-
-
-@pytest.fixture(autouse=True)
-def _no_real_provider_calls(providers):
-    pass
 
 
 @pytest.fixture
@@ -223,6 +221,23 @@ def test_another_users_brand_looks_nonexistent(sign_in, agent, supabase, provide
 
     assert _refused(agent, brand).code == "BRAND_NOT_FOUND"
     _assert_nothing_started(supabase, providers)
+
+
+def test_after_a_crash_the_agent_is_told_to_repeat_the_same_request(
+    agent, brand, supabase, providers
+):
+    def crash():
+        raise RuntimeError("database is down")
+
+    supabase.before_agent_start = crash
+
+    error = _refused(agent, brand)
+
+    assert (error.code, error.retryable) == ("INTERNAL_ERROR", True)
+    assert "same request_id" in error.message
+    supabase.before_agent_start = lambda: None
+    _finish(agent, brand, _generate(agent, brand))
+    assert len(providers.requests) == 1
 
 
 # --- What the User changes while a request is on its way ---
@@ -430,7 +445,7 @@ def test_a_fourth_unfinished_generation_is_refused_until_one_finishes(
     refusal = _refused(codex, other_brand, request_id="4")
 
     assert (refusal.code, refusal.retryable) == ("UNFINISHED_LIMIT_REACHED", True)
-    assert "at most 3 unfinished" in refusal.message
+    assert "at most 3 unfinished Generations" in refusal.message
     let_them_answer()
     _finish(agent, brand, first)
     assert _generate(codex, other_brand, request_id="4")["id"]
@@ -449,7 +464,7 @@ def test_the_daily_limit_counts_failures_and_says_when_it_ends(
     refusal = _refused(codex, brand, request_id="3")
 
     assert (refusal.code, refusal.retryable) == ("DAILY_LIMIT_REACHED", True)
-    assert "at most 2 images per 24 hours" in refusal.message
+    assert "at most 2 Generations per 24 hours" in refusal.message
     assert first["created_at"].startswith("2026-01-01T")
     first_time = first["created_at"].removeprefix("2026-01-01T").removesuffix("Z")
     assert f"2026-01-02 {first_time} UTC" in refusal.message

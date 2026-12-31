@@ -68,7 +68,7 @@ def fetch_agent_name(client_id: str) -> str:
             return name
     except Exception as exc:
         logger.warning("No published name for agent %r: %r", client_id, exc)
-    return _fallback_name(client_id)
+    return fallback_name(client_id)
 
 
 def _download(client_id: str) -> bytes:
@@ -193,7 +193,7 @@ def _clean(name: str) -> str:
     return " ".join(visible.split())[:_MAX_NAME_LENGTH].strip()
 
 
-def _fallback_name(client_id: str) -> str:
+def fallback_name(client_id: str) -> str:
     try:
         host = urlsplit(client_id).hostname
     except ValueError:

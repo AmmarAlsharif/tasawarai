@@ -1,6 +1,7 @@
 """Connecting an Agent, observed as the Agent, the web app or the User would."""
 
 import logging
+import threading
 import time
 from datetime import datetime
 
@@ -12,6 +13,7 @@ from app.config import Settings, settings
 from app.core import auth
 from app.main import app
 from app.services import agent_connections
+from app.services.agent_names import fallback_name
 from tests.agent_client import CLAUDE_CODE, CODEX, AgentClient
 
 METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
@@ -266,6 +268,72 @@ def test_later_uses_update_only_the_last_use(connect_agent, supabase):
         before.pop("last_used_at")
     )
     assert after == before
+
+
+@pytest.fixture
+def name_lookup(mcp_http, monkeypatch):
+    """The lookup of an Agent's published name, which finds nothing at first."""
+
+    class NameLookup:
+        published = None
+        lookups = 0
+        may_answer = threading.Event()
+
+        def __call__(self, client_id):
+            self.lookups += 1
+            self.may_answer.wait(5)
+            return self.published or fallback_name(client_id)
+
+    lookup = NameLookup()
+    lookup.may_answer.set()
+    monkeypatch.setattr(agent_connections, "fetch_agent_name", lookup)
+    monkeypatch.setattr(agent_connections, "_name_retry_at", {})
+    yield lookup
+    lookup.may_answer.set()
+
+
+def _wait_until(condition):
+    deadline = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_a_name_that_could_not_be_found_is_looked_up_again_later(
+    monkeypatch, name_lookup, connect_agent, supabase
+):
+    monkeypatch.setattr(agent_connections, "_NAME_RETRY_SECONDS", 0)
+    for user in ("alice", "bob"):
+        connect_agent(user).call("list_brands")
+    names = lambda: [c["name"] for c in supabase.rows["agent_connections"]]  # noqa: E731
+    assert names() == ["claude.ai", "claude.ai"]
+    name_lookup.published = "Claude Code"
+
+    connect_agent("alice").call("list_brands")
+
+    _wait_until(lambda: names() == ["Claude Code", "Claude Code"])
+
+
+def test_a_missing_name_is_not_looked_up_on_every_use(name_lookup, connect_agent):
+    for _ in range(5):
+        connect_agent("alice").call("list_brands")
+
+    time.sleep(0.1)
+    assert name_lookup.lookups == 1
+
+
+def test_looking_a_name_up_again_never_holds_up_the_agent(
+    monkeypatch, name_lookup, connect_agent
+):
+    connect_agent("alice").call("list_brands")
+    monkeypatch.setattr(agent_connections, "_NAME_RETRY_SECONDS", 0)
+    monkeypatch.setattr(agent_connections, "_name_retry_at", {})
+    name_lookup.may_answer.clear()
+
+    connect_agent("alice").call("list_brands")
+
+    _wait_until(lambda: name_lookup.lookups == 2)
+    assert not name_lookup.may_answer.is_set()
 
 
 def test_each_user_and_agent_has_its_own_connection(connect_agent, supabase):

@@ -6,8 +6,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 from app.agents.context import current_connection
+from app.agents.generation_result import AgentGenerationResponse, for_agent
 from app.agents.tooling import agent_tool
-from app.models.generation import GenerationResponse, GenerationStatusEnum
+from app.models.generation import GenerationStatusEnum
 from app.services import generations
 
 
@@ -15,17 +16,25 @@ def register(server: MCPServer) -> None:
     @agent_tool(server, ToolAnnotations(read_only_hint=True))
     def get_generation(
         brand_id: UUID, generation_id: UUID
-    ) -> Annotated[CallToolResult, GenerationResponse]:
+    ) -> Annotated[CallToolResult, AgentGenerationResponse]:
         """Get one Generation, finished or not.
 
         While status is pending or processing, check again every 10 seconds or so. Once
         it is succeeded, you also get a small preview to look at, and image_url is the
-        public link to the full image. If it failed, error_message says why.
+        public link to the full image.
+
+        If it failed, error_message says why, and fix_url is the page where the user can
+        fix it, if there is one. retryable says whether the same details can work in a
+        new generate_image call, which needs a new request_id. If error_message says the
+        user may have been charged, ask them before you try again.
         """
-        generation = generations.get_generation(
-            brand_id, current_connection().user_id, generation_id
+        generation = for_agent(
+            generations.get_generation(
+                brand_id, current_connection().user_id, generation_id
+            ),
+            brand_id,
         )
-        # Repeated as text, because some clients read nothing else.
+        # Repeated as text, because some Agents read nothing else.
         content = [TextContent(type="text", text=generation.model_dump_json())]
         if generation.status is GenerationStatusEnum.succeeded:
             preview = generations.load_preview(brand_id, generation_id)

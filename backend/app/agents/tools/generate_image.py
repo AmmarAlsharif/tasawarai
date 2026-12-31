@@ -8,6 +8,7 @@ from mcp_types import ToolAnnotations
 from pydantic import StringConstraints
 
 from app.agents.context import current_connection
+from app.agents.generation_result import AgentGenerationResponse, for_agent
 from app.agents.links import account_url
 from app.agents.tooling import AgentToolError, SpendingNotAllowedError, agent_tool
 from app.config import settings
@@ -15,7 +16,6 @@ from app.models.agent_connection import AgentConnection
 from app.models.generation import (
     GenerateRequest,
     GenerationPrompt,
-    GenerationResponse,
     LogoModeEnum,
     PlatformPresetEnum,
     ProviderEnum,
@@ -46,7 +46,7 @@ def register(server: MCPServer) -> None:
         platform_preset: PlatformPresetEnum,
         request_id: RequestId,
         logo_mode: LogoModeEnum = LogoModeEnum.none,
-    ) -> GenerationResponse:
+    ) -> AgentGenerationResponse:
         """Start making an image for a Brand. This costs the user money.
 
         Returns at once, before the image is ready: pass the id to get_generation until
@@ -56,10 +56,12 @@ def register(server: MCPServer) -> None:
         Choose a new request_id (up to 200 characters, such as a UUID) for every image
         you want. If you can't tell whether a call went through, repeat it with the same
         request_id and details: you get the original Generation and nothing is charged
-        twice.
+        twice. That holds only while the original exists: once the user deletes it, its
+        request_id starts a new Generation, which is charged.
 
-        All the user's agents together may have only a few unfinished images at once,
-        and start a limited number per 24 hours. A refusal says when to try again.
+        All the user's agents together may have only a few unfinished Generations at
+        once, and start a limited number per 24 hours, failed ones included. A refusal
+        says when to try again.
         """
         connection = current_connection()
         request = GenerateRequest(
@@ -81,7 +83,7 @@ def register(server: MCPServer) -> None:
                 "one for a new image, or repeat the original details to get that "
                 "Generation.",
             )
-        return generations.build_response(row, brand["name"])
+        return for_agent(generations.build_response(row, brand["name"]), brand_id)
 
 
 def _start(
@@ -99,7 +101,8 @@ def _start(
     match start.outcome:
         case "created":
             # Handed over from this worker thread, which runs to its end even if the
-            # Agent hangs up. So a Generation is never created without being run.
+            # Agent hangs up. Only if the database's answer above got lost is there a
+            # Generation that never runs. It ends as lost (see ADR 0002).
             from_thread.run_sync(
                 generations.run_in_background, checked, UUID(start.row["id"])
             )
@@ -121,16 +124,16 @@ def _start(
             raise AgentToolError(
                 "DAILY_LIMIT_REACHED",
                 "The user's agents may start at most "
-                f"{settings.AGENT_MAX_DAILY_GENERATIONS} images per 24 hours, failed "
-                f"ones included. Try again {_describe_wait(start)}.",
+                f"{settings.AGENT_MAX_DAILY_GENERATIONS} Generations per 24 hours, "
+                f"failed ones included. Try again {_describe_wait(start)}.",
                 retryable=True,
             )
         case "unfinished_limit":
             raise AgentToolError(
                 "UNFINISHED_LIMIT_REACHED",
                 "The user's agents may have at most "
-                f"{settings.AGENT_MAX_UNFINISHED_GENERATIONS} unfinished images at "
-                "once. Try again when one of them finishes, at the latest "
+                f"{settings.AGENT_MAX_UNFINISHED_GENERATIONS} unfinished Generations "
+                "at once. Try again when one of them finishes, at the latest "
                 f"{_describe_wait(start)}.",
                 retryable=True,
             )

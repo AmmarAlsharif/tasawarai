@@ -3,12 +3,12 @@
 import asyncio
 import io
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
 
 import pytest
 from PIL import Image
 
 from app.config import settings
+from tests.web_client import assert_error
 
 PUBLIC_URL = f"{settings.SUPABASE_URL}/storage/v1/object/public/brand-assets/"
 COMPLETE_KIT = {
@@ -34,14 +34,21 @@ LOGO_REQUIRED = (
     "This logo mode requires an uploaded brand logo. "
     "Please upload a logo on the Settings page.",
 )
-TIMEOUT = (502, "TIMEOUT", "The request took too long to complete. Please try again.")
+TIMEOUT = (
+    502,
+    "TIMEOUT",
+    "The request took too long to complete. You may have been charged by the provider.",
+)
+CRASH_AFTER_THE_PROVIDER = (
+    500,
+    "INTERNAL_ERROR",
+    "Something went wrong on our side. You may have been charged by the provider.",
+)
+
+# No test may reach a real Provider.
+pytestmark = pytest.mark.usefixtures("providers")
 
 both_providers = pytest.mark.parametrize("provider", ["openai", "gemini"])
-
-
-@pytest.fixture(autouse=True)
-def _no_real_provider_calls(providers):
-    pass
 
 
 @pytest.fixture
@@ -108,13 +115,6 @@ def _has_logo_stamp(supabase, image_url):
     image = _stored_image(supabase, image_url).convert("RGB")
     red, green, blue = image.getpixel((image.width - 60, image.height - 60))
     return red > 200 and green < 150 and blue < 150
-
-
-def _assert_error(response, status, code, message):
-    assert response.status_code == status
-    error = response.json()["error"]
-    assert (error["code"], error["message"]) == (code, message)
-    UUID(error["request_id"])
 
 
 def _assert_failed_in_history(user, brand, code, message):
@@ -233,7 +233,7 @@ def test_logo_modes(
 def test_stamping_a_missing_logo_is_refused(alice, brand, providers, logo_mode):
     response = _generate(alice, brand, logo_mode=logo_mode)
 
-    _assert_error(response, *LOGO_REQUIRED)
+    assert_error(response, *LOGO_REQUIRED)
     assert providers.requests == []
     assert _history(alice, brand) == []
 
@@ -255,7 +255,7 @@ def test_no_active_key_is_refused(alice, supabase, providers, provider):
 
     response = _generate(alice, brand, provider=provider)
 
-    _assert_error(
+    assert_error(
         response,
         400,
         "NO_ACTIVE_KEY",
@@ -269,7 +269,7 @@ def test_no_active_key_is_refused(alice, supabase, providers, provider):
 def test_missing_logo_is_reported_before_missing_key(alice):
     brand = alice.post("/brands", json={"name": "Acme"}).json()
 
-    _assert_error(_generate(alice, brand, logo_mode="both"), *LOGO_REQUIRED)
+    assert_error(_generate(alice, brand, logo_mode="both"), *LOGO_REQUIRED)
 
 
 def test_key_missing_from_the_vault_fails_the_generation(
@@ -280,7 +280,7 @@ def test_key_missing_from_the_vault_fails_the_generation(
     response = _generate(alice, brand)
 
     message = "Your provider key was rejected. Please check your keys."
-    _assert_error(response, 502, "INVALID_KEY", message)
+    assert_error(response, 502, "INVALID_KEY", message)
     assert providers.requests == []
     _assert_failed_in_history(alice, brand, "INVALID_KEY", message)
 
@@ -299,7 +299,7 @@ def test_key_missing_from_the_vault_fails_the_generation(
 def test_invalid_request_is_refused(alice, brand, supabase, providers, overrides):
     response = _generate(alice, brand, **overrides)
 
-    _assert_error(response, 400, "VALIDATION_ERROR", "Invalid request payload")
+    assert_error(response, 400, "VALIDATION_ERROR", "Invalid request payload")
     assert providers.requests == []
     assert supabase.rows["generations"] == []
 
@@ -337,7 +337,7 @@ def test_provider_error_fails_the_generation(alice, brand, supabase, providers, 
         "The provider is currently rate-limiting your account. "
         "Please try again in a moment."
     )
-    _assert_error(response, 502, "RATE_LIMITED", message)
+    assert_error(response, 502, "RATE_LIMITED", message)
     _assert_failed_in_history(alice, brand, "RATE_LIMITED", message)
     assert supabase.storage.files == {}
 
@@ -351,7 +351,7 @@ def test_provider_returning_no_image_fails_the_generation(
     response = _generate(alice, brand, provider=provider)
 
     message = "The provider returned no image. Please try again."
-    _assert_error(response, 502, "EMPTY_RESPONSE", message)
+    assert_error(response, 502, "EMPTY_RESPONSE", message)
     _assert_failed_in_history(alice, brand, "EMPTY_RESPONSE", message)
 
 
@@ -362,7 +362,7 @@ def test_unreachable_provider_fails_the_generation(alice, brand, providers, prov
     response = _generate(alice, brand, provider=provider)
 
     message = "Could not reach the provider. Please check your connection and try again."
-    _assert_error(response, 502, "NETWORK", message)
+    assert_error(response, 502, "NETWORK", message)
     _assert_failed_in_history(alice, brand, "NETWORK", message)
 
 
@@ -372,7 +372,7 @@ def test_silent_provider_times_out(alice, brand, providers, provider):
 
     response = _generate(alice, brand, provider=provider)
 
-    _assert_error(response, *TIMEOUT)
+    assert_error(response, *TIMEOUT)
     _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
 
 
@@ -393,20 +393,55 @@ def test_slow_provider_is_given_up_on_after_two_minutes(
     response = _generate(alice, brand, provider=provider)
 
     assert timeouts == [120]
-    _assert_error(response, *TIMEOUT)
+    assert_error(response, *TIMEOUT)
     _assert_failed_in_history(alice, brand, *TIMEOUT[1:])
 
 
-@pytest.mark.usefixtures("logo")
-def test_failure_on_our_side_hides_the_details(alice, brand, supabase):
-    supabase.storage.files.clear()
+def test_failure_before_the_provider_is_asked_hides_the_details(
+    alice, brand, supabase, providers, monkeypatch
+):
+    run_function = supabase.rpc
 
-    response = _generate(alice, brand, logo_mode="watermark")
+    def break_vault(function, params):
+        if function == "read_vault_secret":
+            raise RuntimeError("secret detail")
+        return run_function(function, params)
 
-    _assert_error(
+    monkeypatch.setattr(supabase, "rpc", break_vault)
+
+    response = _generate(alice, brand)
+
+    assert_error(
         response, 500, "INTERNAL_ERROR", "Something went wrong. Please try again."
     )
     _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
+    assert providers.requests == []
+
+
+@pytest.mark.usefixtures("logo")
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+def test_a_logo_whose_file_is_gone_fails_before_the_provider_is_asked(
+    alice, brand, supabase, providers, logo_mode
+):
+    supabase.storage.files.clear()
+
+    response = _generate(alice, brand, logo_mode=logo_mode)
+
+    assert_error(response, *LOGO_REQUIRED)
+    _assert_failed_in_history(alice, brand, *LOGO_REQUIRED[1:])
+    assert providers.requests == []
+
+
+@pytest.mark.usefixtures("logo")
+def test_a_logo_deleted_while_the_provider_works_is_still_stamped(
+    alice, brand, supabase, providers
+):
+    providers.meanwhile(lambda: alice.delete(f"/brands/{brand['id']}/logo"))
+
+    response = _generate(alice, brand, logo_mode="watermark")
+
+    assert response.status_code == 200
+    assert _has_logo_stamp(supabase, response.json()["image_url"])
 
 
 @pytest.fixture
@@ -495,7 +530,7 @@ def test_deletion_between_storing_the_image_and_the_outcome_leaves_nothing_behin
 
     response = _generate(alice, brand)
 
-    _assert_error(response, 404, "GENERATION_NOT_FOUND", "Generation not found")
+    assert_error(response, 404, "GENERATION_NOT_FOUND", "Generation not found")
     assert supabase.rows["generations"] == []
     assert supabase.storage.files == {}
 
@@ -528,9 +563,52 @@ def test_upload_that_breaks_after_storing_the_image_leaves_no_image(
 
     supabase.storage.after_upload = break_connection
 
-    assert _generate(alice, brand).status_code == 500
+    assert_error(_generate(alice, brand), *CRASH_AFTER_THE_PROVIDER)
 
-    _assert_failed_in_history(alice, brand, "INTERNAL_ERROR", "Internal error")
+    _assert_failed_in_history(alice, brand, *CRASH_AFTER_THE_PROVIDER[1:])
+    assert supabase.storage.files == {}
+
+
+@pytest.fixture
+def break_storing_the_outcome(supabase, monkeypatch):
+    """Neither a success nor a failure can be stored, but Generations can be read."""
+    update_row = supabase.update_row
+
+    def update_unless_ending(table, row, values):
+        if values.get("status") in ("succeeded", "failed") and (
+            values.get("error_code") != "LOST"
+        ):
+            raise RuntimeError("database is down")
+        return update_row(table, row, values)
+
+    monkeypatch.setattr(supabase, "update_row", update_unless_ending)
+
+
+@pytest.mark.usefixtures("break_storing_the_outcome")
+def test_an_outcome_that_cannot_be_stored_leaves_no_image(alice, brand, supabase):
+    with pytest.raises(RuntimeError):  # the test client's view of a plain 500
+        _generate(alice, brand)
+
+    assert supabase.storage.files == {}
+
+
+@both_deletions
+@pytest.mark.usefixtures("break_storing_the_outcome")
+def test_deleting_a_failed_generation_removes_an_image_left_behind(
+    alice, brand, supabase, lose, delete
+):
+    """As when the backend stops between storing the image and storing the outcome."""
+    supabase.storage.after_upload = lambda: setattr(
+        supabase.storage, "remove_error", ConnectionError()
+    )
+    with pytest.raises(RuntimeError):
+        _generate(alice, brand)
+    supabase.storage.remove_error = None
+    assert len(supabase.storage.files) == 1
+    lose()
+
+    delete(alice, brand, supabase)
+
     assert supabase.storage.files == {}
 
 

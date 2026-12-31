@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from app.config import settings
+from tests.web_client import assert_error
 
 UNKNOWN_BRAND_ID = "99999999-9999-4999-8999-999999999999"
 SOME_ID = "11111111-1111-4111-8111-111111111111"
@@ -29,13 +30,6 @@ def _create(user, name):
     return response.json()
 
 
-def _assert_error(response, status, code, message):
-    assert response.status_code == status
-    body = response.json()
-    UUID(body["error"].pop("request_id"))
-    assert body == {"error": {"code": code, "message": message}}
-
-
 def test_create_brand_returns_the_new_brand(alice):
     response = alice.post("/brands", json={"name": "  Acme Coffee  "})
 
@@ -55,7 +49,7 @@ def test_create_brand_rejects_a_name_already_used_in_any_letter_case(alice):
 
     response = alice.post("/brands", json={"name": "ACME"})
 
-    _assert_error(
+    assert_error(
         response, 409, "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
     )
     assert [b["name"] for b in alice.get("/brands").json()] == ["Acme"]
@@ -70,7 +64,7 @@ def test_two_users_can_use_the_same_brand_name(alice, bob):
 def test_create_brand_rejects_a_name_of_invalid_length(alice, name):
     response = alice.post("/brands", json={"name": name})
 
-    _assert_error(response, 400, "VALIDATION_ERROR", NAME_LENGTH_MESSAGE)
+    assert_error(response, 400, "VALIDATION_ERROR", NAME_LENGTH_MESSAGE)
 
 
 @pytest.mark.parametrize("name", ["Ab", "x" * 120])
@@ -79,7 +73,7 @@ def test_create_brand_accepts_the_shortest_and_longest_names(alice, name):
 
 
 def test_create_brand_requires_a_name(alice):
-    _assert_error(
+    assert_error(
         alice.post("/brands", json={}), 400, "VALIDATION_ERROR", "Field required"
     )
 
@@ -189,7 +183,7 @@ def test_rename_brand_rejects_a_name_used_by_another_own_brand(alice):
 
     response = alice.patch(f"/brands/{brand['id']}", json={"name": "acme"})
 
-    _assert_error(
+    assert_error(
         response, 409, "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
     )
     assert alice.get(f"/brands/{brand['id']}").json() == brand
@@ -201,12 +195,12 @@ def test_rename_brand_rejects_a_name_of_invalid_length(alice, name):
 
     response = alice.patch(f"/brands/{brand['id']}", json={"name": name})
 
-    _assert_error(response, 400, "VALIDATION_ERROR", NAME_LENGTH_MESSAGE)
+    assert_error(response, 400, "VALIDATION_ERROR", NAME_LENGTH_MESSAGE)
     assert alice.get(f"/brands/{brand['id']}").json() == brand
 
 
 def test_malformed_brand_id_is_a_validation_error(alice):
-    _assert_error(
+    assert_error(
         alice.get("/brands/not-a-uuid"),
         400,
         "VALIDATION_ERROR",
@@ -256,6 +250,6 @@ def test_someone_elses_brand_looks_nonexistent(alice, bob, method, path, request
 
     for brand_id in (brand["id"], UNKNOWN_BRAND_ID):
         response = bob.request(method, f"/brands/{brand_id}{path}", **request_body)
-        _assert_error(response, 404, "BRAND_NOT_FOUND", "Brand not found")
+        assert_error(response, 404, "BRAND_NOT_FOUND", "Brand not found")
 
     assert alice.get(f"/brands/{brand['id']}").json() == brand
