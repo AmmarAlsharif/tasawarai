@@ -18,6 +18,7 @@ from app.services.errors import (
 BRAND_ID = "11111111-1111-4111-8111-111111111111"
 READ = ToolAnnotations(read_only_hint=True)
 WRITE = ToolAnnotations(read_only_hint=False)
+REPEATABLE_WRITE = ToolAnnotations(read_only_hint=False, idempotent_hint=True)
 
 
 class Done(BaseModel):
@@ -83,7 +84,11 @@ def test_a_tool_can_report_its_own_refusal(agent_calling):
     }
 
 
-@pytest.mark.parametrize("annotations, retryable", [(READ, True), (WRITE, False)])
+@pytest.mark.parametrize(
+    "annotations, retryable",
+    [(READ, True), (WRITE, False), (REPEATABLE_WRITE, True)],
+    ids=["read", "write", "repeatable write"],
+)
 def test_a_crash_is_logged_and_its_details_kept_from_the_agent(
     agent_calling, caplog, annotations, retryable
 ):

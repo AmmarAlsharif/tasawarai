@@ -23,3 +23,16 @@ def brand_keys_url(brand_id: UUID | str) -> str:
 
 def brand_settings_url(brand_id: UUID | str) -> str:
     return f"{public_origin()}/{brand_id}/settings"
+
+
+_BRAND_FIX_PAGES = {
+    "INVALID_KEY": brand_keys_url,
+    "LOGO_REQUIRED": brand_settings_url,
+    "NO_ACTIVE_KEY": brand_keys_url,
+}
+
+
+def brand_fix_url(error_code: str | None, brand_id: UUID | str | None) -> str | None:
+    """The page where the User fixes this problem with the Brand, if there is one."""
+    page = _BRAND_FIX_PAGES.get(error_code)
+    return page(brand_id) if page else None

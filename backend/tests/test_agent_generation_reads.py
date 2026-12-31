@@ -303,6 +303,44 @@ def test_a_failed_generation_says_why(agent, brand, add_generation):
     assert images == []
 
 
+@pytest.mark.parametrize(
+    "code, retryable, page",
+    [
+        ("INVALID_KEY", False, "keys"),
+        ("LOGO_REQUIRED", False, "settings"),
+        ("CONTENT_POLICY", False, None),
+        ("BILLING_REQUIRED", False, None),
+        ("MODEL_UNAVAILABLE", False, None),
+        ("PROVIDER_CLIENT_ERROR", False, None),
+        ("RATE_LIMITED", True, None),
+        ("TIMEOUT", True, None),
+        ("NETWORK", True, None),
+        ("EMPTY_RESPONSE", True, None),
+        ("PROVIDER_SERVER_ERROR", True, None),
+        ("LOST", True, None),
+        ("INTERNAL_ERROR", True, None),
+    ],
+)
+def test_a_failed_generation_says_whether_to_retry_and_where_to_fix_it(
+    agent, brand, add_generation, code, retryable, page
+):
+    row = add_generation("failed", error_code=code, error_message="It failed.")
+
+    generation, _ = _get(agent, brand, row["id"])
+
+    fix_url = f"https://app.example.com/{brand['id']}/{page}" if page else None
+    assert (generation["retryable"], generation["fix_url"]) == (retryable, fix_url)
+
+
+@pytest.mark.parametrize("status", ["pending", "succeeded"])
+def test_a_generation_that_did_not_fail_has_nothing_to_retry_or_fix(
+    agent, brand, add_generation, status
+):
+    generation, _ = _get(agent, brand, add_generation(status)["id"])
+
+    assert (generation["retryable"], generation["fix_url"]) == (None, None)
+
+
 def test_a_finished_generation_has_a_small_preview_and_the_public_link(
     agent, brand, finished
 ):

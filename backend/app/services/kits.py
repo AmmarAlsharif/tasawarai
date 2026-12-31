@@ -7,6 +7,7 @@ from uuid import UUID
 from app.core.supabase import get_service_client
 from app.models.kit import KitAnswers, KitResponse, KitStatusEnum
 from app.services.brands import get_owned_brand
+from app.services.errors import BrandKitBusyError
 from app.services.kit_summary import derive_status, derive_summary
 
 _UPDATE_ATTEMPTS = 5
@@ -43,7 +44,8 @@ def update_kit(
 ) -> tuple[KitResponse, KitResponse]:
     """Change only the answers named in ``changes``, and return the Kit before and after.
 
-    None clears an answer, as does an empty list of colors.
+    None clears an answer, as does an empty list of colors. Raises BrandKitBusyError,
+    with nothing saved, if others keep saving the Kit at the same moments.
     """
     for _ in range(_UPDATE_ATTEMPTS):
         before = get_kit(brand_id, user_id)
@@ -51,7 +53,7 @@ def update_kit(
         rows = _write_if_unchanged(before, _new_row(before, answers))
         if rows:
             return before, _saved(before, rows)
-    raise RuntimeError(f"Brand Kit {brand_id} kept changing while being updated")
+    raise BrandKitBusyError
 
 
 def _write_if_unchanged(before: KitResponse, row: dict) -> list[dict]:

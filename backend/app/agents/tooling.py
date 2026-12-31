@@ -23,16 +23,10 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError
 
-from app.agents.links import account_url, brand_keys_url, brand_settings_url
-from app.services.errors import LogoRequiredError, NoActiveKeyError, ServiceError
+from app.agents.links import account_url, brand_fix_url
+from app.services.errors import ServiceError
 
 logger = logging.getLogger(__name__)
-
-# Where the User fixes a refusal that is about the Brand in the call's ``brand_id``.
-_BRAND_FIX_PAGES: dict[type[ServiceError], Callable[[UUID], str]] = {
-    LogoRequiredError: brand_settings_url,
-    NoActiveKeyError: brand_keys_url,
-}
 
 
 class AgentToolError(Exception):
@@ -67,11 +61,11 @@ class SpendingNotAllowedError(AgentToolError):
 
 def as_tool_error(refusal: ServiceError, brand_id: UUID | None) -> AgentToolError:
     """Put a shared rule's refusal the way Agents get it, with the page that fixes it."""
-    fix_page = _BRAND_FIX_PAGES.get(type(refusal))
     return AgentToolError(
         refusal.code,
         refusal.message,
-        fix_url=fix_page(brand_id) if fix_page else None,
+        retryable=refusal.retryable,
+        fix_url=brand_fix_url(refusal.code, brand_id),
     )
 
 
@@ -134,12 +128,18 @@ def _describe(
     if isinstance(exc, ServiceError):
         return as_tool_error(exc, arguments.get("brand_id"))
     logger.exception("Agent tool %s failed", function.__name__)
-    # After a crash we can't say whether a change went through, so only reads may be
-    # repeated blindly.
+    message = "Something went wrong on our side."
+    if "request_id" in arguments:
+        message += (
+            " To try again, repeat the call with the same request_id and details, so "
+            "that nothing is made or charged twice."
+        )
+    # After a crash we can't say whether a change went through, so only calls that do no
+    # harm when repeated may be.
     return AgentToolError(
         "INTERNAL_ERROR",
-        "Something went wrong on our side.",
-        retryable=bool(annotations.read_only_hint),
+        message,
+        retryable=bool(annotations.read_only_hint or annotations.idempotent_hint),
     )
 
 

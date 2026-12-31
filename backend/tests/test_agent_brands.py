@@ -223,6 +223,29 @@ def test_an_answer_saved_at_the_same_moment_is_kept(
     assert alice.get(kit_url).json()["answers"] == both
 
 
+def test_an_update_that_keeps_being_overtaken_can_be_tried_again(
+    alice, agent, brand, supabase
+):
+    kit_url = f"/brands/{brand['id']}/kit"
+    alice.put(kit_url, json={"answers": {"tone": "formal"}})
+
+    def save_from_the_web_app():
+        supabase.before_kit_write = lambda: None
+        alice.put(kit_url, json={"answers": {"tone": "formal"}})
+        supabase.before_kit_write = save_from_the_web_app
+
+    supabase.before_kit_write = save_from_the_web_app
+
+    error = agent.call_error(
+        "update_brand_kit", brand_id=brand["id"], changes={"tagline": "Rise"}
+    )
+
+    assert (error.code, error.retryable) == ("BRAND_KIT_BUSY", True)
+    assert "nothing was saved" in error.message
+    supabase.before_kit_write = lambda: None
+    assert alice.get(kit_url).json()["answers"]["tagline"] is None
+
+
 # --- Which Brand ---
 
 ON_A_BRAND = {

@@ -223,6 +223,23 @@ def test_another_users_brand_looks_nonexistent(sign_in, agent, supabase, provide
     _assert_nothing_started(supabase, providers)
 
 
+def test_after_a_crash_the_agent_is_told_to_repeat_the_same_request(
+    agent, brand, supabase, providers
+):
+    def crash():
+        raise RuntimeError("database is down")
+
+    supabase.before_agent_start = crash
+
+    error = _refused(agent, brand)
+
+    assert (error.code, error.retryable) == ("INTERNAL_ERROR", True)
+    assert "same request_id" in error.message
+    supabase.before_agent_start = lambda: None
+    _finish(agent, brand, _generate(agent, brand))
+    assert len(providers.requests) == 1
+
+
 # --- What the User changes while a request is on its way ---
 
 
