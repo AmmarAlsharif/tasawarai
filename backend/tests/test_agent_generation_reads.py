@@ -380,6 +380,20 @@ def test_a_finished_generation_is_still_returned_when_its_preview_cannot_be_made
     assert images == []
 
 
+def test_an_image_far_bigger_than_any_platform_preset_is_not_previewed(
+    agent, brand, finished, supabase
+):
+    huge = io.BytesIO()
+    Image.new("1", (6000, 6000)).save(huge, format="PNG")
+    [path] = supabase.storage.files
+    supabase.storage.files[path] = huge.getvalue()
+
+    generation, images = _get(agent, brand, finished["id"])
+
+    assert generation["status"] == "succeeded"
+    assert images == []
+
+
 def test_a_lost_generation_is_reported_as_failed_with_a_warning(
     agent, brand, supabase, add_generation
 ):

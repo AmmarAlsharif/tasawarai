@@ -2,6 +2,13 @@ import io
 
 from PIL import Image
 
+from app.services.presets import PLATFORM_PRESETS
+
+# Generous, because stored images have the size of their Platform Preset.
+_MAX_PREVIEW_SOURCE_PIXELS = 4 * max(
+    width * height for width, height, _name in PLATFORM_PRESETS.values()
+)
+
 
 def resize_to_preset(
     image_bytes: bytes, target_width: int, target_height: int
@@ -26,8 +33,15 @@ def resize_to_preset(
 
 
 def make_preview(image_bytes: bytes) -> bytes:
-    """Return the image as a JPEG of at most 512 pixels a side, about 20 KB."""
-    image = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
+    """Return the image as a JPEG of at most 512 pixels a side, about 20 KB.
+
+    Raises ValueError for an image far bigger than any Platform Preset.
+    """
+    image = Image.open(io.BytesIO(image_bytes))
+    # Known from the header. Decoding a small file can take gigabytes of memory.
+    if image.width * image.height > _MAX_PREVIEW_SOURCE_PIXELS:
+        raise ValueError(f"Too big to preview: {image.width}x{image.height}")
+    image = image.convert("RGBA")
     image.thumbnail((512, 512), Image.Resampling.LANCZOS)
     # JPEG has no transparency, which would otherwise turn black.
     flat = Image.new("RGB", image.size, "white")
