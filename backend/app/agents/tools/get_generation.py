@@ -25,8 +25,9 @@ def register(server: MCPServer) -> None:
 
         If it failed, error_message says why, and fix_url is the page where the user can
         fix it, if there is one. retryable says whether the same details can work in a
-        new generate_image call, which needs a new request_id. If error_message says the
-        user may have been charged, ask them before you try again.
+        new generate_image call, which needs a new request_id. If may_have_been_charged
+        is true, the user may have paid for the failed attempt: tell them, and ask before
+        you try again.
         """
         generation = for_agent(
             generations.get_generation(
