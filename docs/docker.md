@@ -101,7 +101,7 @@ curl -i -X POST http://localhost:3001/mcp
 curl http://localhost:3001/.well-known/oauth-protected-resource/mcp
 ```
 
-The backend fetches an Agent's name from the public address it identifies itself with, once, when it first connects. If outgoing HTTPS is blocked, the Agent is listed under that address's host name instead.
+The backend fetches an Agent's name from the public address it identifies itself with, when it first connects. If that fails, for example because outgoing HTTPS is blocked, the Agent is listed under that address's host name instead, and the backend tries again about once an hour while the Agent is in use.
 
 ### Agent Limits
 
