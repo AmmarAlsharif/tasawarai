@@ -37,7 +37,7 @@ Content-Type: application/json
 
 **Notes for the implementing model**:
 
-- **No `model` field in the request.** The model is resolved server-side from the `provider` field per FR-004 (`openai → gpt-image-1.5`, `gemini → gemini-3-pro-image`). The response echoes the resolved model for transparency and the DB row stores it, but the client does not send it.
+- **No `model` field in the request.** The model is resolved server-side from the `provider` field per FR-004 (`openai → gpt-image-2.6-flare`, `gemini → gemini-3-pro-image`). The response echoes the resolved model for transparency and the DB row stores it, but the client does not send it.
 - `platform_preset` values are the exact identifiers in the spec's Reference Table A — no invention, no synonyms. Pydantic's `PlatformPresetEnum` will 422 any unknown value.
 - `logo_mode` values `watermark` and `both` require the brand to have an uploaded logo (FR-007). The frontend hides/disables these options when no logo exists. The server also validates server-side — see Error Responses below.
 
@@ -48,7 +48,7 @@ Content-Type: application/json
   "id": "12345678-1234-1234-1234-123456789012",
   "prompt": "A modern minimal office with natural light, desk plants, and a laptop",
   "provider": "openai",
-  "model": "gpt-image-1.5",
+  "model": "gpt-image-2.6-flare",
   "platform_preset": "instagram_post",
   "width": 1080,
   "height": 1080,
@@ -70,7 +70,7 @@ Content-Type: application/json
 | `id` | UUID string | Generation id |
 | `prompt` | string | **Raw user prompt only** — never the enriched/combined version sent to the provider (FR-022) |
 | `provider` | enum | echo of request |
-| `model` | string | Resolved from provider (FR-004) — e.g. `gpt-image-1.5` |
+| `model` | string | Resolved from provider (FR-004) — e.g. `gpt-image-2.6-flare` |
 | `platform_preset` | enum | echo of request |
 | `width`, `height` | int | Exact preset dimensions (SC-002 — always matches Reference Table A, not the provider's native output size) |
 | `logo_mode` | enum | echo of request |
