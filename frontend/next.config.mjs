@@ -20,7 +20,15 @@ const nextConfig = {
   },
   async rewrites() {
     return {
-      beforeFiles: [],
+      // Before the app's own routes, or /mcp would be taken for a brand page
+      // (app/(dashboard)/[brandId]). Same build-time destination as below.
+      beforeFiles: [
+        { source: '/mcp', destination: 'http://127.0.0.1:8000/mcp' },
+        {
+          source: '/.well-known/oauth-protected-resource/:path*',
+          destination: 'http://127.0.0.1:8000/.well-known/oauth-protected-resource/:path*',
+        },
+      ],
       afterFiles: [],
       fallback: [
         {

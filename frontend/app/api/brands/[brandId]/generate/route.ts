@@ -32,7 +32,7 @@ export async function POST(
     const status = isTimeout ? 504 : 502
     const code = isTimeout ? 'GATEWAY_TIMEOUT' : 'BACKEND_UNREACHABLE'
     const message = isTimeout
-      ? 'The request took too long to complete. Please try again.'
+      ? 'The request took too long to complete. You may have been charged by the provider.'
       : 'Could not reach the generation service. Please try again.'
     return NextResponse.json(
       { error: { code, message, request_id: null } },

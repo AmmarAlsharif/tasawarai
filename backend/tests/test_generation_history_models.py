@@ -22,6 +22,8 @@ def _make_item(**overrides):
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",
         "completed_at": "2026-06-07T12:30:15Z",
+        "source": "web",
+        "agent_name": None,
     }
     base.update(overrides)
     return GenerationHistoryItem(**base)
@@ -68,4 +70,6 @@ def test_history_detail_rejects_non_terminal_status():
             error_message=None,
             created_at="2026-06-07T12:30:00Z",
             completed_at=None,
+            source="web",
+            agent_name=None,
         )

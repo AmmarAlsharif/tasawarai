@@ -1,11 +1,9 @@
 import io
 import logging
-from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from PIL import Image
-from postgrest.exceptions import APIError
 
 from app.config import settings
 from app.core.auth import User, get_current_user
@@ -19,8 +17,13 @@ from app.models.brand import (
     LogoUploadResponse,
     UpdateBrandRequest,
 )
+from app.services import brands
+from app.services.generations import generation_image_path, iter_generations_of_brand
 
 logger = logging.getLogger(__name__)
+
+# Supabase Storage removes at most 1000 files per request.
+_REMOVE_BATCH = 1000
 
 router = APIRouter(prefix="/brands", tags=["brands"])
 
@@ -32,119 +35,21 @@ def _error_response(status_code: int, code: str, message: str) -> HTTPException:
     )
 
 
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
-
-
-def _build_logo_url(logo_path: str | None, updated_at: str | None = None) -> str | None:
-    if logo_path is None:
-        return None
-    logo_url = f"{settings.SUPABASE_URL}/storage/v1/object/public/{settings.STORAGE_BUCKET}/{logo_path}"
-    if updated_at:
-        return f"{logo_url}?{urlencode({'v': updated_at})}"
-    return logo_url
-
-
-def _get_kit_status(brand_id: str) -> str:
-    client = get_service_client()
-    result = (
-        client.table("brand_kits")
-        .select("status")
-        .eq("brand_id", brand_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        return "not_started"
-    return result.data["status"]
-
-
-def _brand_response(row: dict, kit_status: str) -> BrandResponse:
-    return BrandResponse(
-        id=row["id"],
-        name=row["name"],
-        logo_url=_build_logo_url(row.get("logo_path"), row.get("updated_at")),
-        kit_status=kit_status,
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
-    )
-
-
 @router.post("", response_model=BrandResponse, status_code=status.HTTP_201_CREATED)
 async def create_brand(
     body: CreateBrandRequest, current_user: User = Depends(get_current_user)
 ):
-    client = get_service_client()
-    name = body.name.strip()
-    try:
-        result = (
-            client.table("brands")
-            .insert({"owner_user_id": current_user.id, "name": name})
-            .execute()
-        )
-    except APIError as e:
-        if "uq_brands_owner_name_ci" in str(e) or "duplicate key" in str(e):
-            raise _error_response(
-                409, "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
-            ) from e
-        raise
-    row = result.data[0]
-    kit_status = _get_kit_status(row["id"])
-    return _brand_response(row, kit_status)
+    return brands.create_brand(current_user.id, body.name)
 
 
 @router.get("", response_model=list[BrandListItem])
 async def list_brands(current_user: User = Depends(get_current_user)):
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("owner_user_id", current_user.id)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    brand_ids = [row["id"] for row in result.data or []]
-    kit_statuses: dict[str, str] = {}
-    if brand_ids:
-        kit_result = (
-            client.table("brand_kits")
-            .select("brand_id, status")
-            .in_("brand_id", brand_ids)
-            .execute()
-        )
-        kit_statuses = {k["brand_id"]: k["status"] for k in kit_result.data or []}
-
-    items = []
-    for row in result.data or []:
-        kit_status = kit_statuses.get(row["id"], "not_started")
-        items.append(
-            BrandListItem(
-                id=row["id"],
-                name=row["name"],
-                logo_url=_build_logo_url(row.get("logo_path"), row.get("updated_at")),
-                kit_status=kit_status,
-                created_at=row["created_at"],
-            )
-        )
-    return items
+    return brands.list_brands(current_user.id)
 
 
 @router.get("/{brand_id}", response_model=BrandResponse)
 async def get_brand(brand_id: UUID, current_user: User = Depends(get_current_user)):
-    brand = _get_brand_or_404(brand_id, current_user.id)
-    kit_status = _get_kit_status(brand["id"])
-    return _brand_response(brand, kit_status)
+    return brands.get_brand(brand_id, current_user.id)
 
 
 @router.patch("/{brand_id}", response_model=BrandResponse)
@@ -153,28 +58,7 @@ async def update_brand(
     body: UpdateBrandRequest,
     current_user: User = Depends(get_current_user),
 ):
-    brand = _get_brand_or_404(brand_id, current_user.id)
-    name = body.name.strip()
-    if name == brand["name"]:
-        kit_status = _get_kit_status(brand["id"])
-        return _brand_response(brand, kit_status)
-    client = get_service_client()
-    try:
-        result = (
-            client.table("brands")
-            .update({"name": name})
-            .eq("id", str(brand_id))
-            .execute()
-        )
-    except APIError as e:
-        if "uq_brands_owner_name_ci" in str(e) or "duplicate key" in str(e):
-            raise _error_response(
-                409, "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
-            ) from e
-        raise
-    row = result.data[0]
-    kit_status = _get_kit_status(row["id"])
-    return _brand_response(row, kit_status)
+    return brands.rename_brand(brand_id, current_user.id, body.name)
 
 
 @router.delete("/{brand_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -183,7 +67,7 @@ async def delete_brand(
     body: DeleteBrandRequest,
     current_user: User = Depends(get_current_user),
 ):
-    brand = _get_brand_or_404(brand_id, current_user.id)
+    brand = brands.get_owned_brand(brand_id, current_user.id)
     if body.confirm_name != brand["name"]:
         raise _error_response(
             400, "NAME_MISMATCH", "Confirmation name does not match brand name"
@@ -191,18 +75,8 @@ async def delete_brand(
     client = get_service_client()
 
     # Step 1: Delete generation images from storage
-    gen_result = (
-        client.table("generations")
-        .select("image_path")
-        .eq("brand_id", str(brand_id))
-        .not_.is_("image_path", "null")
-        .execute()
-    )
-    for gen in gen_result.data or []:
-        try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([gen["image_path"]])
-        except Exception as e:
-            logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}")
+    generations = list(iter_generations_of_brand(brand_id))
+    _remove_images([gen["image_path"] for gen in generations if gen["image_path"]])
 
     # Step 2: Delete brand logo from storage
     if brand.get("logo_path"):
@@ -227,6 +101,27 @@ async def delete_brand(
     # Step 4: Delete the brand row (DB cascade handles related tables)
     client.table("brands").delete().eq("id", str(brand_id)).execute()
 
+    # Step 5: Remove images stored by generations that finished during the steps above,
+    # or left behind by failed ones whose run was cut short
+    _remove_images(
+        [
+            generation_image_path(brand_id, gen["id"])
+            for gen in generations
+            if gen["status"] != "succeeded"
+        ]
+    )
+
+
+def _remove_images(paths: list[str]) -> None:
+    """Remove the files from storage, logging the ones that can't be."""
+    bucket = get_service_client().storage.from_(settings.STORAGE_BUCKET)
+    for start in range(0, len(paths), _REMOVE_BATCH):
+        batch = paths[start : start + _REMOVE_BATCH]
+        try:
+            bucket.remove(batch)
+        except Exception as e:
+            logger.warning(f"Failed to delete generation images {batch}: {e}")
+
 
 @router.post("/{brand_id}/logo", response_model=LogoUploadResponse)
 async def upload_logo(
@@ -234,7 +129,7 @@ async def upload_logo(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
 ):
-    brand = _get_brand_or_404(brand_id, current_user.id)
+    brand = brands.get_owned_brand(brand_id, current_user.id)
 
     file_bytes = await file.read()
     if len(file_bytes) > 5 * 1024 * 1024:
@@ -297,13 +192,13 @@ async def upload_logo(
 
     updated_row = update_result.data[0]
     return LogoUploadResponse(
-        logo_url=_build_logo_url(storage_path, updated_row.get("updated_at"))
+        logo_url=brands.build_logo_url(storage_path, updated_row.get("updated_at"))
     )
 
 
 @router.delete("/{brand_id}/logo", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_logo(brand_id: UUID, current_user: User = Depends(get_current_user)):
-    brand = _get_brand_or_404(brand_id, current_user.id)
+    brand = brands.get_owned_brand(brand_id, current_user.id)
     if not brand.get("logo_path"):
         raise _error_response(404, "LOGO_NOT_FOUND", "Brand has no logo to delete")
 

@@ -8,6 +8,7 @@ import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { HistoryDownloadButton } from './history-download-button'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
+import { ViaAgentBadge } from './via-agent-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Notice } from '@/components/ui/notice'
@@ -89,6 +90,7 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
           >
             {detail.status}
           </Badge>
+          <ViaAgentBadge source={detail.source} agentName={detail.agent_name} />
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

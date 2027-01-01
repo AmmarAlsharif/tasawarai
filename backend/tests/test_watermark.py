@@ -2,7 +2,12 @@ import io
 
 from PIL import Image
 
-from app.services.watermark import WATERMARK_MARGIN_PX, WATERMARK_SCALE, apply_watermark
+from app.services.watermark import (
+    WATERMARK_MARGIN_PX,
+    WATERMARK_SCALE,
+    apply_watermark,
+    read_logo,
+)
 
 
 def _solid_rgb(w: int, h: int, color: tuple[int, int, int]) -> bytes:
@@ -20,7 +25,7 @@ def _solid_rgba_logo(w: int, h: int) -> bytes:
 def test_watermark_output_same_base_size():
     base = _solid_rgb(1080, 1080, (255, 0, 0))
     logo = _solid_rgba_logo(200, 200)
-    result = apply_watermark(base, logo)
+    result = apply_watermark(base, read_logo(logo))
     out = Image.open(io.BytesIO(result))
     assert out.size == (1080, 1080)
 
@@ -28,14 +33,14 @@ def test_watermark_output_same_base_size():
 def test_watermark_output_is_png():
     base = _solid_rgb(1080, 1080, (255, 0, 0))
     logo = _solid_rgba_logo(200, 200)
-    result = apply_watermark(base, logo)
+    result = apply_watermark(base, read_logo(logo))
     assert Image.open(io.BytesIO(result)).format == "PNG"
 
 
 def test_watermark_modifies_bottom_right_region():
     base = _solid_rgb(1080, 1080, (255, 0, 0))
     logo = _solid_rgba_logo(400, 400)
-    result = apply_watermark(base, logo)
+    result = apply_watermark(base, read_logo(logo))
     out = Image.open(io.BytesIO(result)).convert("RGB")
 
     assert out.getpixel((10, 10)) == (255, 0, 0)
@@ -51,7 +56,7 @@ def test_watermark_modifies_bottom_right_region():
 def test_watermark_margin_is_20_px():
     base = _solid_rgb(1080, 1080, (255, 0, 0))
     logo = _solid_rgba_logo(400, 400)
-    result = apply_watermark(base, logo)
+    result = apply_watermark(base, read_logo(logo))
     out = Image.open(io.BytesIO(result)).convert("RGB")
 
     assert out.getpixel((1079, 1079)) == (255, 0, 0)

@@ -147,6 +147,8 @@ export interface GenerationResponse {
 
 export type GenerationHistoryStatus = 'succeeded' | 'failed'
 
+export type GenerationSource = 'web' | 'agent'
+
 export interface GenerationHistoryItem {
   id: string
   prompt_excerpt: string
@@ -161,6 +163,8 @@ export interface GenerationHistoryItem {
   error_message: string | null
   created_at: string
   completed_at: string | null
+  source: GenerationSource
+  agent_name: string | null
 }
 
 export interface GenerationHistoryPage {
@@ -171,6 +175,8 @@ export interface GenerationHistoryPage {
 
 export interface GenerationDetail extends GenerationResponse {
   provider_request_id: string | null
+  source: GenerationSource
+  agent_name: string | null
 }
 
 export interface GenerationStatusBreakdown {
@@ -213,4 +219,19 @@ export interface AdminBrandsPage {
   page: number
   per_page: number
   total: number
+}
+
+export interface AgentConnection {
+  id: string
+  client_id: string
+  name: string
+  can_generate: boolean
+  disconnected_at: string | null
+  first_used_at: string
+  last_used_at: string
+}
+
+export interface AgentConnections {
+  mcp_url: string
+  connections: AgentConnection[]
 }

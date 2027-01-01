@@ -22,7 +22,7 @@ ERROR_USER_MESSAGES: dict[str, str] = {
     "BILLING_REQUIRED":      "This model isn't available on your provider's free tier. Turn on billing for your API key's project, then try again.",
     "MODEL_UNAVAILABLE":     "The provider doesn't offer this image model to your account. It may have been retired.",
     "CONTENT_POLICY":        "The provider refused this prompt due to its content policy. Please try a different description.",
-    "TIMEOUT":               "The request took too long to complete. Please try again.",
+    "TIMEOUT":               "The request took too long to complete. You may have been charged by the provider.",
     "NETWORK":               "Could not reach the provider. Please check your connection and try again.",
     "EMPTY_RESPONSE":        "The provider returned no image. Please try again.",
     "PROVIDER_CLIENT_ERROR": "The provider rejected this request. Please try again or adjust your prompt.",
