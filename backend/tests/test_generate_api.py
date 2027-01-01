@@ -130,7 +130,7 @@ def _assert_failed_in_history(user, brand, code, message):
 @pytest.mark.parametrize(
     ("provider", "model", "request_id"),
     [
-        ("openai", "gpt-image-2", "req_openai_1"),
+        ("openai", "gpt-image-2.6-flare", "req_openai_1"),
         ("gemini", "gemini-3-pro-image", "resp_gemini_1"),
     ],
 )
@@ -186,7 +186,7 @@ def test_openai_is_asked_for_the_nearest_size_it_supports(alice, brand, provider
     _generate(alice, brand, platform_preset="instagram_story")
 
     [request] = providers.requests
-    assert request.body["model"] == "gpt-image-2"
+    assert request.body["model"] == "gpt-image-2.6-flare"
     assert request.body["size"] == "1024x1536"
     assert request.body["n"] == 1
 
